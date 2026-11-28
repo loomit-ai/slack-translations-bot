@@ -214,7 +214,7 @@ A member asks for a translation, and the bot replaces their offer with English t
    - Acknowledge, then check that the user is an X3M member (see Check the boundary).
    - Get the original text. The shortcut payload already contains the message. For the button, fetch it with `conversations.history` (`latest` and `oldest` set to the message `ts`, `inclusive`, `limit` 1), or with `conversations.replies` when the message is a thread reply.
    - If Slack no longer returns the message, tell the member it is no longer available and stop.
-   - Show progress: replace the offer with "Translating…" through the `response_url`.
+   - Show progress: replace the offer with "Translating…" through the `response_url`. Inside a thread, show no progress note (see Private messages inside a thread).
    - If the call fails or times out and the bot tries again, the progress note reads "An error has occurred…" until the retry ends. On the message shortcut, show a progress note only if Slack lets the bot replace it with the result; never leave a stale one.
 9. **Step 9, translate to English.** Call `POST {TRANSLATOR_BASE_URL}/chat/completions` with the configured model, temperature 0, a system message holding the rules below, and a user message that carries the original text as delimited data.
    - Translate into `READ_LANGUAGE`, using the detected language as a hint. Output the translation only.
@@ -225,12 +225,18 @@ A member asks for a translation, and the bot replaces their offer with English t
    - If detection fails or is below the confidence threshold, translate anyway, without a hint, and name no source language. Say the text is already in `READ_LANGUAGE` only at or above the threshold.
    - A message with no text (a file or emoji only) gets the private notice "This message has no text to translate." and no model call.
 10. **Step 10, English text.** Read `choices[0].message.content`. On a timeout, a 429 or a 5xx, retry once, then show the member an error with a Retry button. An empty or malformed answer counts as a failure. Retry reads the message from Slack again; the bot keeps no copy of it.
-11. **Step 11, private translation.** Post through the same `response_url` with `replace_original: true`, so the translation takes the place of the offer and stays ephemeral. For a shortcut entry the same call creates a new ephemeral message.
+11. **Step 11, private translation.** Post through the same `response_url` with `replace_original: true`, so the translation takes the place of the offer and stays ephemeral. For a shortcut entry the same call creates a new ephemeral message. Inside a thread, post the translation with `chat.postEphemeral` and the thread's `thread_ts`, then delete the offer through the `response_url`.
     - Content: a line naming the source language, then the translated text. A translation longer than one Slack text block is shown whole, in consecutive sections, never cut silently.
     - Button: **Reply in Korean** (`reply_open`), labelled with the detected language. After a shortcut on a team language or on a language outside the list, the button just reads Reply and the member picks the language in the modal. Its `value` carries the channel, the message `ts`, the thread root and the language. There is no Copy button.
 12. **Step 12, the translation is shown.** Only the member who asked sees it. Other members keep their own untouched offers.
 
 A `response_url` works up to 5 times within 30 minutes of the interaction, and this phase uses two or three of those. After that window, fall back to `chat.postEphemeral`.
+
+**Private messages inside a thread (changed Nov 28, 2026).** In a live run, a private message sent through a `response_url` with `thread_ts` appeared in the thread and in the main channel, and replacing a card in a thread moved it to the channel. Wherever a step in phases 2 and 3 replaces a private message, this rule applies:
+
+- **Outside a thread:** replace it in place through the `response_url`, as the steps say.
+- **Inside a thread:** never replace in place. Post the new private message with `chat.postEphemeral` and the thread's `thread_ts`, then remove the card that was clicked with `delete_original` through its `response_url`. The `response_url` is only the fallback for the new message.
+- **Progress inside a thread:** show no progress note. For longer work, such as translating or sending a reply, the clicked card is removed when the work starts, which tells the member the click was taken. A meaning check is the exception: the preview stays, with a working Send, until the result is ready.
 
 **No Copy button (decided Nov 24, 2026).** The [Block Kit element reference](https://docs.slack.dev/reference/block-kit/block-elements/) lists no clipboard action, and a modal text input holds at most 3,000 characters. Members copy by selecting the text in the private message.
 
@@ -256,7 +262,7 @@ The member writes a reply in their own language and reviews a private preview of
     - **Message:** send with `chat.postEphemeral` to that member. Set `thread_ts` only when the customer message was itself a thread reply, because Slack shows ephemeral thread messages only in threads that are already active.
     - **Content:** the member's text, the translation, a label "Edited by you" when `edited` is true, and a line saying where it will be posted and that it goes out under their name. After a meaning check, it also shows the back-translation or a warning (step 18).
     - **Buttons:** **Send** (`draft_send`, primary style), **Verify translation** (`draft_verify`, only when `BACK_TRANSLATION` is on), **Edit translation** (`draft_edit_translation`), **Edit original** (`draft_edit_source`) and **Cancel** (`draft_cancel`). Each `value` is the `draft_id` and `version` only, never the text.
-18. **Step 18, the member reviews.** Each click stores its `response_url` in the draft, so the preview can be replaced in place. Five outcomes are possible:
+18. **Step 18, the member reviews.** Each click stores its `response_url` in the draft, so the preview can be replaced in place, or superseded by a new one inside a thread (see Private messages inside a thread). Five outcomes are possible:
     - **Verify translation** (decided Nov 28, 2026) is an optional meaning check that runs only when the member clicks it, never by itself. One click makes one model call, with no automatic retry:
       - it translates the current translation back into the language the member wrote in, or into `READ_LANGUAGE` when that language is not known;
       - the preview then shows the back-translation, or a warning when the check failed. The back-translation is never sent and never logged;
@@ -266,7 +272,7 @@ The member writes a reply in their own language and reviews a private preview of
       - reject empty text, or a draft whose `version` changed meanwhile, with `response_action: "errors"`;
       - store the text as the translation exactly as typed, with no model call, set `edited` to true and increase `version`;
       - replace the preview through the stored `response_url` with `replace_original: true`, or post a new ephemeral preview when that URL has expired.
-    - **Edit original** reopens the reply modal pre-filled with the member's text. When `edited` is true, the modal warns that their manual changes to the translation will be replaced. Submitting runs steps 14 to 17 again, increases `version` and replaces the preview in place.
+    - **Edit original** reopens the reply modal pre-filled with the member's text. When `edited` is true, the modal warns that their manual changes to the translation will be replaced. Submitting runs steps 14 to 17 again, increases `version` and replaces the preview.
     - **Cancel** deletes the draft and removes the preview through the click's `response_url` with `delete_original: true`.
     - **Send** continues with step 19.
 19. **Step 19, the member clicks Send.** Nothing to build.
