@@ -19,13 +19,17 @@ from tests.support.fake_ports import (
     ScriptedTranslator,
 )
 from tests.support.fake_slack import FakeSlackServer
-from tests.support.payloads import CHANNEL, HOME, MEMBER, THREAD_ROOT, TS
+from tests.support.payloads import CHANNEL, MEMBER, THREAD_ROOT, TS
+from tests.support.reply_payloads import (
+    draft_click_payload,
+    reply_open_payload,
+    reply_submission,
+)
 
 from slack_translator.delivery.app import Overrides, create_app
 from slack_translator.delivery.settings import Settings
-from slack_translator.domain.action_values import ActionValue, encode
 from slack_translator.domain.detection import Detection
-from slack_translator.domain.drafts import Draft, encode_button
+from slack_translator.domain.drafts import Draft
 from slack_translator.domain.languages import LanguageCode
 from slack_translator.domain.tokens import UserToken
 
@@ -87,68 +91,19 @@ async def reply_harness() -> AsyncIterator[ReplyHarness]:
 
 
 def reply_open(r: ReplyHarness, *, thread_root: str | None = THREAD_ROOT) -> dict[str, Any]:
-    value = encode(ActionValue(CHANNEL, TS, thread_root, LanguageCode("ko")))
-    return {
-        "type": "block_actions",
-        "team": {"id": HOME},
-        "user": {"id": MEMBER, "team_id": HOME},
-        "channel": {"id": CHANNEL},
-        "container": {"type": "message", "channel_id": CHANNEL, "is_ephemeral": True},
-        "trigger_id": "13345224609.738474920.8088930838d88f008e0",
-        "response_url": r.slack.response_url("open"),
-        "actions": [{"action_id": "reply_open", "type": "button", "value": value}],
-    }
+    return reply_open_payload(response_url=r.slack.response_url("open"), thread_root=thread_root)
 
 
 def submission(metadata: str, text: str = REPLY, target: str = "ko") -> dict[str, Any]:
-    return {
-        "type": "view_submission",
-        "team": {"id": HOME},
-        "user": {"id": MEMBER, "team_id": HOME},
-        "view": {
-            "id": "V0123",
-            "type": "modal",
-            "callback_id": "reply_modal",
-            "private_metadata": metadata,
-            "state": {
-                "values": {
-                    "reply_source": {"source_text": {"type": "plain_text_input", "value": text}},
-                    "reply_target": {
-                        "target_language": {
-                            "type": "static_select",
-                            "selected_option": {"value": target},
-                        }
-                    },
-                }
-            },
-        },
-    }
+    return reply_submission(metadata, text=text, target=target)
 
 
 def draft_click(
     r: ReplyHarness, action: str, draft: Draft, *, user: str = MEMBER, token: str = "click"
 ) -> dict[str, Any]:
-    return {
-        "type": "block_actions",
-        "team": {"id": HOME},
-        "user": {"id": user, "team_id": HOME},
-        "channel": {"id": CHANNEL},
-        "container": {
-            "type": "message",
-            "channel_id": CHANNEL,
-            "is_ephemeral": True,
-            "thread_ts": THREAD_ROOT,
-        },
-        "trigger_id": "13345224609.738474920.8088930838d88f008e1",
-        "response_url": r.slack.response_url(token),
-        "actions": [
-            {
-                "action_id": action,
-                "type": "button",
-                "value": encode_button(draft.draft_id, draft.version),
-            }
-        ],
-    }
+    return draft_click_payload(
+        action, draft.draft_id, draft.version, response_url=r.slack.response_url(token), user=user
+    )
 
 
 async def preview(r: ReplyHarness) -> Draft:
