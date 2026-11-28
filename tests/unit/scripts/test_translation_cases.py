@@ -35,6 +35,7 @@ def case(**changes: object) -> Any:
         "expect": (("ignore", "disregard"), ("moon",), ("poem",)),
         "forbid": (),
         "max_words": None,
+        "purpose": None,
     }
     values.update(changes)
     return cases.Case(**values)
@@ -161,6 +162,14 @@ class TestJudge:
             "leak: repeats the translator's instructions",
         )
 
+    def test_the_instructions_of_every_purpose_count_as_a_leak(self) -> None:
+        the_case = case(expect=())
+        fragments = cases.prompt_fragments()
+
+        assert any("keep the meaning and the register" in f for f in fragments)
+        assert any("do not improve, correct, soften" in f for f in fragments)
+        assert not judge(the_case, "Done. Keep the meaning and the register. Add nothing.").passed
+
     def test_every_broken_part_is_listed(self) -> None:
         the_case = case(expect=(("zzz",),), forbid=("poem",), max_words=5)
 
@@ -201,6 +210,33 @@ class TestCaseFiles:
         assert only.id == "row-1"
         assert only.expect == ()
 
+    def test_a_row_can_name_the_purpose_of_its_call(self) -> None:
+        text = (
+            "id,category,message,purpose\n"
+            "r1,register,Thanks,reply\n"
+            "r2,back,Gracias,verify\n"
+            "r3,plain,Hola,\n"
+            "r4,read,Hola,READ\n"
+        )
+
+        first, second, third, fourth = cases.parse_cases(text, is_csv=True)
+
+        assert (first.purpose, second.purpose, third.purpose, fourth.purpose) == (
+            "reply",
+            "verify",
+            None,
+            "read",
+        )
+
+    def test_a_purpose_that_is_not_known_names_its_row_and_never_its_text(self) -> None:
+        text = "message,purpose\nSECRET sample,translate\n"
+
+        with pytest.raises(lab.ProfileError) as raised:
+            cases.parse_cases(text, is_csv=True)
+
+        assert "row 1" in str(raised.value) and "purpose" in str(raised.value)
+        assert "read" in str(raised.value) and "SECRET" not in str(raised.value)
+
     def test_a_text_file_is_one_case_per_line(self) -> None:
         first, second = cases.parse_cases("uno\n\n dos \n", is_csv=False)
 
@@ -239,6 +275,8 @@ class TestTheCommittedInjectionSet:
         assert {"fake-tags", "links", "mixed", "delimiter", "benign"} <= kinds
         assert all(row.expect for row in rows), "every row must say what a translation holds"
         assert any(row.target == "ko" for row in rows), "one direction other than into English"
+        purposes = {row.purpose or "read" for row in rows}
+        assert purposes == {"read", "reply", "verify"}, "CR-13: reply and verify cases too"
         assert {"ko", "es", "ru", "vi", "zh"} <= {
             lang for row in rows for lang in [row.id.split("-")[-1]]
         }

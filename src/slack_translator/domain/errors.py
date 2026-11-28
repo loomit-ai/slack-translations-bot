@@ -93,6 +93,9 @@ class ModelError(Exception):
         return self.category in RETRYABLE_MODEL_ERRORS
 
 
+Purpose = Literal["read", "reply", "verify"]
+
+
 @dataclass(frozen=True, slots=True)
 class ModelCallRecord:
     operation: Operation
@@ -107,6 +110,7 @@ class ModelCallRecord:
     completion_tokens: int | None
     prompt_version: str | None = None  # set by the adapter that owns the prompt (CR-06)
     provider_error: ProviderError | None = None  # failed translate calls that got an answer
+    purpose: Purpose = "read"  # what the call was for (CR-13); detection counts as reading
 
 
 class TokenStoreUnavailable(Exception):

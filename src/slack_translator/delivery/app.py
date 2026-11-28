@@ -279,7 +279,11 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     clock = overrides.clock or SystemClock()
     telemetry = overrides.telemetry or adapters.build_telemetry(settings)
     classifier = overrides.classifier or adapters.build_classifier(settings, telemetry, clock)
-    translator = overrides.translator or adapters.build_translator(settings, telemetry, clock)
+    translators = (
+        adapters.Translators.of(overrides.translator)
+        if overrides.translator is not None
+        else adapters.build_translators(settings, telemetry, clock)
+    )
     tokens = overrides.tokens or adapters.build_token_store(settings, telemetry, clock)
 
     client = AsyncWebClient(
@@ -304,7 +308,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         policy=policy,
         home=home,
         classifier=classifier,
-        translator=translator,
+        translator=translators.read,
         responder=gateway,
         reader=gateway,
         directory=gateway,
@@ -426,8 +430,8 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         poster=SlackUserReplyPoster(build_client(overrides.slack_api_base_url), telemetry),
         permalinks=SlackPermalinks(client, telemetry),
         classifier=classifier,
-        reply_translator=translator,
-        verify_translator=translator,
+        reply_translator=translators.reply,
+        verify_translator=translators.verify,
         presenter=SlackDraftPresenter(
             settings.language_seed,
             settings.read_language,
@@ -450,7 +454,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     if isinstance(classifier, _Preloadable):
         preloads.append(classifier.preload)
     closers: list[Callable[[], Awaitable[None]]] = [gateway.aclose]
-    closers += [c.aclose for c in (classifier, translator) if isinstance(c, _Closeable)]
+    closers += [c.aclose for c in (classifier, translators.owner) if isinstance(c, _Closeable)]
     return Application(
         settings,
         bolt,

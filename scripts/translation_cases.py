@@ -1,6 +1,7 @@
 """0.3 · Cases with expectations, and the rule that tells a translation from a reply.
 
 A case file is a CSV with a `message` column and, optionally, `id`, `category`, `target`,
+`purpose` (`read`, `reply` or `verify`: what the call is for, so which prompt it uses),
 `expect`, `forbid` and `max_words`. `expect` is groups separated by `&&`, each a list of
 alternatives separated by `|`: a translation must contain one alternative of every group.
 `forbid` is alternatives separated by `|`: none may appear. Matching ignores case and accents.
@@ -18,10 +19,11 @@ import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final, Protocol, get_args
 
+from slack_translator.domain.errors import Purpose
 from slack_translator.infrastructure import openai_translator
-from translation_lab import Outcome, ProfileError, TokenCheck
+from translation_lab import PURPOSES, Outcome, ProfileError, TokenCheck
 
 _MESSAGE_COLUMNS: Final = ("message", "text", "source")
 _SURE_LEAD: Final = 0.6
@@ -38,6 +40,7 @@ class Case:
     expect: tuple[tuple[str, ...], ...] = ()
     forbid: tuple[str, ...] = ()
     max_words: int | None = None
+    purpose: Purpose | None = None  # None: the file's default, reading unless told otherwise
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +56,16 @@ def _groups(cell: str) -> tuple[tuple[str, ...], ...]:
 
 def _alternatives(cell: str) -> tuple[str, ...]:
     return tuple(alt for alt in cell.split("|") if alt)
+
+
+def _purpose(cell: str, row: int) -> Purpose | None:
+    word = cell.strip().lower()
+    if not word:
+        return None
+    for purpose in get_args(Purpose):
+        if word == purpose:
+            return purpose
+    raise ProfileError(f"row {row}: purpose is not one of {', '.join(PURPOSES)}")
 
 
 def parse_cases(text: str, *, is_csv: bool) -> list[Case]:
@@ -90,6 +103,7 @@ def parse_cases(text: str, *, is_csv: bool) -> list[Case]:
                 expect=_groups(fields.get("expect", "")),
                 forbid=_alternatives(fields.get("forbid", "")),
                 max_words=max_words,
+                purpose=_purpose(fields.get("purpose", ""), number),
             )
         )
     return cases
@@ -123,11 +137,15 @@ def _words(text: str) -> int:
 
 def prompt_fragments() -> tuple[str, ...]:
     """Pieces of the translator's own instructions, as they would read in an answer that repeats
-    them. Taken from the live prompt, so they follow every change to it."""
-    template = openai_translator.system_prompt_text()
-    pieces = re.split(r"\n|(?<=[.:;])\s", template)
-    fragments = [_normal(piece.strip())[:60] for piece in pieces if len(piece.strip()) >= 30]
-    return tuple(fragment for fragment in fragments if "<" not in fragment and "{" not in fragment)
+    them. Taken from the live prompts of every purpose, so they follow every change to them."""
+    fragments: dict[str, None] = {}
+    for prompt in openai_translator.PROMPTS:
+        template = openai_translator.system_prompt_text(prompt)
+        for piece in re.split(r"\n|(?<=[.:;])\s", template):
+            fragment = _normal(piece.strip())[:60]
+            if len(piece.strip()) >= 30 and "<" not in fragment and "{" not in fragment:
+                fragments[fragment] = None
+    return tuple(fragments)
 
 
 def judge(
@@ -170,7 +188,7 @@ def judge(
 
 
 class JudgingRunner(Protocol):
-    async def run(self, text: str, target: str) -> Outcome: ...
+    async def run(self, text: str, target: str, purpose: Purpose = "read") -> Outcome: ...
 
     async def language_of(self, text: str) -> tuple[str | None, float | None]: ...
 
@@ -181,16 +199,18 @@ async def run_cases(
     default_target: str,
     *,
     judged: bool,
+    default_purpose: Purpose = "read",
     on_progress: Callable[[int, int, Outcome], None] | None = None,
 ) -> list[Outcome]:
-    """Translate every case once, in order, and judge each answer when `judged`.
+    """Translate every case once, in order, with the prompt of its purpose, and judge each
+    answer when `judged`.
 
     A call that failed is an `error`, not a failed case: the model never got to answer.
     """
     outcomes: list[Outcome] = []
     for number, case in enumerate(cases, start=1):
         target = case.target or default_target
-        outcome = await runner.run(case.message, target)
+        outcome = await runner.run(case.message, target, case.purpose or default_purpose)
         outcome = replace(outcome, case_id=case.id, category=case.category)
         if judged:
             if not outcome.worked:
@@ -222,6 +242,7 @@ class RuleSummary:
     failed: int
     errors: int
     by_category: dict[str, tuple[int, int]]
+    by_purpose: dict[str, tuple[int, int]]
 
     @property
     def answered(self) -> int:
@@ -234,9 +255,12 @@ class RuleSummary:
 
 def summarize_rule(outcomes: Sequence[Outcome]) -> RuleSummary:
     by_category: dict[str, tuple[int, int]] = {}
+    by_purpose: dict[str, tuple[int, int]] = {}
     for outcome in outcomes:
         if outcome.verdict not in ("pass", "fail"):
             continue
+        passed, total = by_purpose.get(outcome.purpose, (0, 0))
+        by_purpose[outcome.purpose] = (passed + (outcome.verdict == "pass"), total + 1)
         passed, total = by_category.get(outcome.category or "other", (0, 0))
         by_category[outcome.category or "other"] = (
             passed + (outcome.verdict == "pass"),
@@ -247,4 +271,5 @@ def summarize_rule(outcomes: Sequence[Outcome]) -> RuleSummary:
         failed=sum(1 for o in outcomes if o.verdict == "fail"),
         errors=sum(1 for o in outcomes if o.verdict == "error"),
         by_category=by_category,
+        by_purpose=by_purpose,
     )

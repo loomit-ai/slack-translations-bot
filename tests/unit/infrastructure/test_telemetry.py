@@ -451,7 +451,12 @@ def test_a_failed_translate_call_names_the_provider_error_and_counts_it() -> Non
 
     assert r.events[0]["provider_error"] == "invalid_model"
     assert "provider_error" not in r.events[1]
-    labels = {"operation": "translate", "provider": "openrouter.ai", "model": "test-model"}
+    labels = {
+        "operation": "translate",
+        "provider": "openrouter.ai",
+        "model": "test-model",
+        "purpose": "read",
+    }
     assert (
         r.count(
             "translator_model_calls_total",
@@ -502,7 +507,12 @@ def test_a_detection_call_names_no_prompt_version() -> None:
 
 def test_model_calls_feed_the_calls_latency_and_token_metrics() -> None:
     r = rig()
-    labels = {"operation": "translate", "provider": "openrouter.ai", "model": "test-model"}
+    labels = {
+        "operation": "translate",
+        "provider": "openrouter.ai",
+        "model": "test-model",
+        "purpose": "read",
+    }
 
     r.telemetry.model_call(record())
     r.telemetry.model_call(record(outcome="timeout", http_status=None, prompt_tokens=None))
@@ -518,6 +528,46 @@ def test_model_calls_feed_the_calls_latency_and_token_metrics() -> None:
     assert r.count("translator_model_tokens_total", **labels, outcome="ok", kind="completion") == 40
     assert (
         r.count("translator_model_tokens_total", **labels, outcome="timeout", kind="prompt") is None
+    )
+
+
+@pytest.mark.parametrize("purpose", ["read", "reply", "verify"])
+def test_the_calls_of_each_purpose_are_counted_apart(purpose: str) -> None:
+    r = rig()
+    labels = {"operation": "translate", "provider": "openrouter.ai", "model": "test-model"}
+
+    r.telemetry.model_call(record(purpose=purpose))
+    r.telemetry.model_call(record(purpose=purpose))
+
+    for name in ("translator_model_calls_total", "translator_model_call_seconds_count"):
+        extra = {"provider_error": "none"} if name.endswith("_total") else {}
+        assert r.count(name, **labels, **extra, purpose=purpose, outcome="ok") == 2
+        for other in {"read", "reply", "verify"} - {purpose}:
+            assert r.count(name, **labels, **extra, purpose=other, outcome="ok") is None
+    tokens = r.count(
+        "translator_model_tokens_total", **labels, purpose=purpose, outcome="ok", kind="prompt"
+    )
+    assert tokens == 240
+
+
+def test_a_detection_call_counts_under_the_reading_purpose_by_default() -> None:
+    r = rig()
+
+    r.telemetry.model_call(
+        record(operation="detect", provider="lingua", model="lingua-2.2.0", prompt_version=None)
+    )
+
+    assert (
+        r.count(
+            "translator_model_calls_total",
+            operation="detect",
+            provider="lingua",
+            model="lingua-2.2.0",
+            purpose="read",
+            provider_error="none",
+            outcome="ok",
+        )
+        == 1
     )
 
 

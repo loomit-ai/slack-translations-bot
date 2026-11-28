@@ -4,6 +4,7 @@ Tests inject fakes through `Overrides` instead. `AdaptersNotAvailable` is for an
 not built yet; every adapter exists now.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -17,7 +18,12 @@ from slack_translator.domain.ports import (
     UserTokenStore,
 )
 from slack_translator.infrastructure.lingua_classifier import LinguaClassifier
-from slack_translator.infrastructure.openai_translator import OpenAITranslator
+from slack_translator.infrastructure.openai_translator import (
+    READING_PROMPT,
+    REPLY_PROMPT,
+    VERIFICATION_PROMPT,
+    OpenAITranslator,
+)
 from slack_translator.infrastructure.telemetry import LogTelemetry
 from slack_translator.infrastructure.token_storage import (
     LocalFileStorage,
@@ -39,9 +45,33 @@ def build_classifier(settings: Settings, telemetry: Telemetry, clock: Clock) -> 
     return LinguaClassifier(telemetry=telemetry, clock=clock, timeout=settings.classifier_timeout)
 
 
-def build_translator(settings: Settings, telemetry: Telemetry, clock: Clock) -> Translator:
+@dataclass(frozen=True, slots=True)
+class Translators:
+    """The translator of each purpose (CR-13). They share one endpoint, model and connection and
+    differ in prompt, `prompt_version` and the `purpose` of their model-call records. `owner` is
+    the one that closes the connection."""
+
+    read: Translator
+    reply: Translator
+    verify: Translator
+
+    @property
+    def owner(self) -> Translator:
+        return self.read
+
+    async def aclose(self) -> None:
+        if isinstance(self.read, OpenAITranslator):
+            await self.read.aclose()
+
+    @classmethod
+    def of(cls, translator: Translator) -> "Translators":
+        """One translator serving all three purposes, as a test fake does."""
+        return cls(read=translator, reply=translator, verify=translator)
+
+
+def build_translators(settings: Settings, telemetry: Telemetry, clock: Clock) -> Translators:
     """One attempt per call. The one retry belongs to the action (CR-05)."""
-    return OpenAITranslator(
+    reading = OpenAITranslator(
         base_url=settings.translator_base_url,
         model=settings.translator_model,
         api_key=settings.translator_api_key,
@@ -49,6 +79,12 @@ def build_translator(settings: Settings, telemetry: Telemetry, clock: Clock) -> 
         telemetry=telemetry,
         clock=clock,
         extra_body=settings.translator_extra_body,
+        prompt=READING_PROMPT,
+    )
+    return Translators(
+        read=reading,
+        reply=reading.with_prompt(REPLY_PROMPT),
+        verify=reading.with_prompt(VERIFICATION_PROMPT),
     )
 
 

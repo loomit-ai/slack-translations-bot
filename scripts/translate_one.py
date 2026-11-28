@@ -17,6 +17,7 @@ import asyncio
 import sys
 
 from translation_lab import (
+    PURPOSES,
     Lab,
     Outcome,
     Profile,
@@ -44,6 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--text", help="the message (default: standard input, or a prompt)")
     parser.add_argument("--hint", default="auto", help="auto (like the bot), none, or a code")
+    parser.add_argument(
+        "--purpose",
+        choices=PURPOSES,
+        default="read",
+        help="what the call is for: read (a customer's message), reply or verify (CR-13)",
+    )
     parser.add_argument("--no-detect", action="store_true", help="skip Lingua")
     parser.add_argument(
         "--diagnose",
@@ -104,7 +111,7 @@ async def run(arguments: argparse.Namespace) -> int:
     lab = Lab(profile, detect=not arguments.no_detect, hint=arguments.hint)
     await lab.start()
     try:
-        outcome = await lab.run(text, target)
+        outcome = await lab.run(text, target, arguments.purpose)
     finally:
         await lab.aclose()
 

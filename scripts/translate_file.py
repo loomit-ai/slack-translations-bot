@@ -6,9 +6,11 @@ The sample is one message per line (.txt) or a CSV (a `message`, `text` or `sour
 the first). Every message is translated once; a failed one becomes a row, not a stop. The results
 file has the source, the translation, the target, the time, whether it worked, the Slack token
 check, Lingua's language and lead, and empty `rating` (usable, needs edits, wrong) and `notes`
-columns for you. A CSV can carry `expect`, `forbid`, `max_words`, `target`, `id` and `category`
-columns; then (or with `--judge`) every answer is judged by one rule, "a translation of the
-input into the target language, not a reply to it", and the summary gives the pass rate.
+columns for you. A CSV can carry `expect`, `forbid`, `max_words`, `target`, `id`, `category` and
+`purpose` columns. `purpose` (`read`, `reply` or `verify`) picks the prompt of that call, and
+`--purpose` is the default for rows without one. With expectations (or with `--judge`) every
+answer is judged by one rule, "a translation of the input into the target language, not a reply
+to it", and the summary gives the pass rate, by purpose when the file has more than one.
 Results go to lab/results/ unless `--out` says otherwise, and a place inside the repository that
 git does not ignore is refused. Progress and the summary never print message text.
 Exit code 0 when the file was written, 1 when every message failed, 2 when something you can fix
@@ -24,6 +26,7 @@ from pathlib import Path
 
 from translation_cases import has_expectations, read_cases, run_cases, summarize_rule
 from translation_lab import (
+    PURPOSES,
     Lab,
     Outcome,
     ProfileError,
@@ -53,6 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, help="results file (default: under lab/results/)")
     parser.add_argument("--hint", default="auto", help="auto (like the bot), none, or a code")
     parser.add_argument(
+        "--purpose",
+        choices=PURPOSES,
+        default="read",
+        help="what the calls are for when a row does not say: read, reply or verify (CR-13)",
+    )
+    parser.add_argument(
         "--no-detect", action="store_true", help="skip Lingua (and so the language check)"
     )
     parser.add_argument(
@@ -70,6 +79,11 @@ def rule_lines(outcomes: list[Outcome]) -> str:
         f"Rule: {rule.passed} of {rule.answered} passed ({rate}) · {rule.failed} failed · "
         f"{rule.errors} errors (no answer, not counted)"
     ]
+    if len(rule.by_purpose) > 1:
+        lines.append(
+            "By purpose: "
+            + " · ".join(f"{k} {p}/{t}" for k, (p, t) in sorted(rule.by_purpose.items()))
+        )
     if rule.by_category:
         lines.append(
             "By kind: "
@@ -117,7 +131,14 @@ async def run(arguments: argparse.Namespace) -> int:
     lab = Lab(profile, detect=not arguments.no_detect, hint=arguments.hint)
     await lab.start()
     try:
-        outcomes = await run_cases(lab, cases, target, judged=judged, on_progress=show_progress)
+        outcomes = await run_cases(
+            lab,
+            cases,
+            target,
+            judged=judged,
+            default_purpose=arguments.purpose,
+            on_progress=show_progress,
+        )
     finally:
         await lab.aclose()
 

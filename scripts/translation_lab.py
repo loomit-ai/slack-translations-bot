@@ -29,13 +29,19 @@ from pydantic import ValidationError
 
 from slack_translator.delivery.settings import Settings, invalid_keys
 from slack_translator.domain.detection import Detection
-from slack_translator.domain.errors import ModelCallRecord, ModelError
+from slack_translator.domain.errors import ModelCallRecord, ModelError, Purpose
 from slack_translator.domain.intake import classify_result
 from slack_translator.domain.languages import SUPPORTED_LANGUAGES, LanguageCandidate, LanguageCode
 from slack_translator.domain.ports import Telemetry
 from slack_translator.domain.text import MIN_LETTERS, clean_for_detection, letter_count
 from slack_translator.infrastructure.lingua_classifier import LinguaClassifier
-from slack_translator.infrastructure.openai_translator import OpenAITranslator
+from slack_translator.infrastructure.openai_translator import (
+    READING_PROMPT,
+    REPLY_PROMPT,
+    VERIFICATION_PROMPT,
+    OpenAITranslator,
+    Prompt,
+)
 from slack_translator.infrastructure.system_clock import SystemClock
 
 REPO: Final = Path(__file__).resolve().parents[1]
@@ -70,6 +76,7 @@ RESULT_COLUMNS: Final = (
     "completion_tokens",
     "case_id",
     "category",
+    "purpose",
     "verdict",
     "verdict_reason",
     "rating",
@@ -77,6 +84,14 @@ RESULT_COLUMNS: Final = (
 )
 
 RATINGS: Final = ("usable", "needs edits", "wrong")
+
+# What a call is for (CR-13), and the prompt each purpose uses.
+PURPOSES: Final[tuple[Purpose, ...]] = ("read", "reply", "verify")
+_PROMPTS: Final[dict[Purpose, Prompt]] = {
+    "read": READING_PROMPT,
+    "reply": REPLY_PROMPT,
+    "verify": VERIFICATION_PROMPT,
+}
 
 _CODE_BLOCK: Final = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE: Final = re.compile(r"`[^`\n]*`")
@@ -290,6 +305,7 @@ class Outcome:
     completion_tokens: int | None = None
     case_id: str = ""
     category: str = ""
+    purpose: Purpose = "read"
     verdict: str = ""  # `pass`, `fail` or `error` when the rule of translation_cases was applied
     verdict_reason: str = ""
     rating: str = ""
@@ -336,6 +352,7 @@ def write_results(path: Path, outcomes: Sequence[Outcome], profile: Profile) -> 
                 "" if outcome.completion_tokens is None else outcome.completion_tokens,
                 outcome.case_id,
                 outcome.category,
+                outcome.purpose,
                 outcome.verdict,
                 outcome.verdict_reason,
                 outcome.rating,
@@ -368,7 +385,7 @@ class Lab:
         self._records = _Records()
         telemetry = cast(Telemetry, self._records)
         settings = profile.settings
-        self._translator = OpenAITranslator(
+        reading = OpenAITranslator(
             base_url=settings.translator_base_url,
             model=settings.translator_model,
             api_key=settings.translator_api_key,
@@ -376,7 +393,13 @@ class Lab:
             telemetry=telemetry,
             clock=SystemClock(),
             extra_body=settings.translator_extra_body,
+            prompt=READING_PROMPT,
         )
+        self._translator = reading
+        self._translators = {
+            purpose: reading if purpose == "read" else reading.with_prompt(_PROMPTS[purpose])
+            for purpose in PURPOSES
+        }
         self._classifier = (
             LinguaClassifier(telemetry=telemetry, clock=SystemClock(), timeout=30.0)
             if detect
@@ -392,8 +415,10 @@ class Lab:
         if self._classifier is not None:
             await self._classifier.aclose()
 
-    async def run(self, text: str, target: str) -> Outcome:
-        """Translate one message. Raises `ValueError` for a blank text or a bad target."""
+    async def run(self, text: str, target: str, purpose: Purpose = "read") -> Outcome:
+        """Translate one message with the prompt of `purpose`, as the bot does for reading a
+        customer's message, translating a reply and translating a draft back (CR-13). Raises
+        `ValueError` for a blank text or a bad target."""
         code, name, lead, decision = await self._detect(text)
         hint = self._choose_hint(code, decision)
 
@@ -403,7 +428,7 @@ class Lab:
         http_status: int | None = None
         before = len(self._records.records)
         try:
-            translation = await self._translator.translate(text, target, hint)
+            translation = await self._translators[purpose].translate(text, target, hint)
         except ModelError as failure:
             error = failure.category.value
             http_status = failure.http_status
@@ -423,6 +448,7 @@ class Lab:
             worked=worked,
             error=error,
             http_status=http_status,
+            purpose=purpose,
             check=check_slack_tokens(text, translation) if worked else TokenCheck((), ()),
             detected_code=code,
             detected_name=name,

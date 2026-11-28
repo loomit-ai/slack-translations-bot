@@ -188,7 +188,7 @@ class LogTelemetry:
         self._now = now
 
         reg = self.registry
-        call_labels = ["operation", "provider", "model", "outcome"]
+        call_labels = ["operation", "provider", "model", "purpose", "outcome"]
         self._classified = Counter(
             "translator_messages_classified_total",
             "Messages classified, by language and result",
@@ -454,7 +454,7 @@ class LogTelemetry:
         )
 
     def model_call(self, record: ModelCallRecord, *, correlation_id: str | None = None) -> None:
-        labels = (record.operation, record.provider, record.model, record.outcome)
+        labels = (record.operation, record.provider, record.model, record.purpose, record.outcome)
         failed = record.outcome != "ok"
         reportable = failed and record.operation == "translate"
         provider_error = record.provider_error if reportable else None

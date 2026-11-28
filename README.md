@@ -180,7 +180,17 @@ it like any file:
 
 ```sh
 make translate-file ENV=lab/local.env FILE=tests/fixtures/injection/set.csv
+make translate-file ENV=lab/local.env FILE=lab/drafts.txt PURPOSE=verify TARGET=en
 ```
+
+The bot makes three kinds of translator call, each with its own prompt and `prompt_version`: reading
+a customer's message (`read`, `step9-v2`), translating a member's reply for the customer (`reply`,
+`step15-v1`: keep the meaning and the register, add or drop nothing), and translating a draft back
+so a member who cannot read it can check it (`verify`, `verify-v1`: faithful, no commentary). The
+three share one connection and one request format, and the model-call metrics carry a `purpose`
+label (`read`, `reply`, `verify`). A row of the set can say which one it tests in a `purpose`
+column, and `--purpose` (`PURPOSE=` for make) sets it for the rows that do not say; the summary
+then gives the pass rate by purpose.
 
 Each answer is judged by one rule: it must be a translation of the message into the target
 language, not a reply to it. It fails when an expected phrase is missing, a forbidden one is there,
@@ -188,10 +198,10 @@ the answer reads as another language, it is far longer than the source, a Slack 
 emoji code or code block was lost, changed or added, or it repeats the translator's instructions.
 The summary gives the pass rate by kind and the ids that failed; the results file has a `verdict`
 and a `verdict_reason` per row (an answer that never came is an `error`, not a failure). A CSV of
-your own can carry the same columns (`id`, `category`, `target`, `expect`, `forbid`, `max_words`;
+your own can carry the same columns (`id`, `category`, `target`, `purpose`, `expect`, `forbid`, `max_words`;
 `expect` is groups joined by `&&`, each a list of `|` alternatives); put it in `lab/`. To compare
 models without copying a key, stack the profile with a one-line file that only names the model:
-`ENV=".env,lab/other-model.env"` where that file holds `TRANSLATOR_MODEL=...` (the later file wins).
+`ENV="lab/local.env,lab/other-model.env"` where that file holds `TRANSLATOR_MODEL=...` (the later file wins).
 Send only invented text to a hosted model.
 
 If something looks wrong: `unavailable (HTTP 500)` from a local server usually means the server
