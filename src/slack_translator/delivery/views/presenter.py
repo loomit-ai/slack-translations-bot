@@ -8,6 +8,7 @@ from slack_translator.delivery.views.notices import (
     progress_message,
     unavailable_message,
 )
+from slack_translator.delivery.views.reply_cards import reply_button
 from slack_translator.delivery.views.ui_02_offer import offer_message
 from slack_translator.delivery.views.ui_04_result import result_message
 from slack_translator.delivery.views.ui_08_failed import failed_message
@@ -38,11 +39,19 @@ class SlackReadPresenter:
                 return progress_message()
             case ErrorNotice():
                 return error_notice_message()
-            case Translated(text=text, source_language=source):
+            case Translated(
+                text=text,
+                source_language=source,
+                reply_value=reply_value,
+                reply_language=reply_language,
+            ):
                 heading = f"{self._read_language} translation"
                 if source is not None:
                     heading = f"{heading} from {source}"
-                return result_message(heading, text)
+                reply = (
+                    reply_button(reply_language, reply_value) if reply_value is not None else None
+                )
+                return result_message(heading, text, reply)
             case AlreadyInReadLanguage(language=language):
                 return already_read_message(language)
             case NothingToTranslate():

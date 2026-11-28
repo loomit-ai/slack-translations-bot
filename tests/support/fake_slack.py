@@ -13,7 +13,9 @@ from typing import Any, Literal
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-CallKind = Literal["read", "private_write", "public_write", "oauth"]
+# `member_post`: `chat.postMessage` with a member's user token, the reply they approved (TS-09).
+# With the bot token the same method is a public write and fails the test.
+CallKind = Literal["read", "private_write", "public_write", "oauth", "member_post"]
 
 READ_METHODS = frozenset(
     {
@@ -24,6 +26,7 @@ READ_METHODS = frozenset(
         "conversations.info",
         "conversations.members",
         "users.conversations",
+        "chat.getPermalink",
     }
 )
 PRIVATE_WRITE_METHODS = frozenset({"chat.postEphemeral", "views.open"})
@@ -171,6 +174,10 @@ class FakeSlackServer:
     def calls_of(self, method: str) -> list[RecordedCall]:
         return [call for call in self.calls if call.method == method]
 
+    def member_posts(self) -> list[RecordedCall]:
+        """Every post made in a member's name, in order (FF-10 compares them to the claims)."""
+        return self.calls_of_kind("member_post")
+
     def calls_of_kind(self, kind: CallKind) -> list[RecordedCall]:
         return [call for call in self.calls if call.kind == kind]
 
@@ -181,8 +188,14 @@ class FakeSlackServer:
     async def _api(self, request: web.Request) -> web.Response:
         method = request.match_info["method"]
         payload = await _payload(request)
+        bearer = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        member_post = method == "chat.postMessage" and bearer.startswith("xoxp-")
+        if member_post:
+            payload = {**payload, "_token": bearer}
         kind: CallKind = (
-            "read"
+            "member_post"
+            if member_post
+            else "read"
             if method in READ_METHODS
             else "private_write"
             if method in PRIVATE_WRITE_METHODS
@@ -275,6 +288,16 @@ class FakeSlackServer:
             }
         if method in ("conversations.history", "conversations.replies"):
             return self._messages(method, payload)
+        if method == "chat.postMessage":
+            return {
+                "ok": True,
+                "channel": payload.get("channel"),
+                "ts": f"1795479{len(self.member_posts()):03d}.000100",
+            }
+        if method == "chat.getPermalink":
+            channel = str(payload.get("channel"))
+            ts = str(payload.get("message_ts")).replace(".", "")
+            return {"ok": True, "permalink": f"https://x3m.example.test/archives/{channel}/p{ts}"}
         if method == "oauth.v2.access":
             return self.oauth_codes.get(
                 str(payload.get("code")), {"ok": False, "error": "bad_code"}

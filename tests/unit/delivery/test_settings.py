@@ -364,3 +364,25 @@ class TestAuthorizationSettings:
         settings = build(**OAUTH_KEYS)
         text = f"{settings!r} {settings}"
         assert "client-secret-value" not in text and "s" * 40 not in text
+
+
+class TestReplySettings:
+    def test_defaults(self) -> None:
+        settings = build()
+        assert settings.back_translation is True
+        assert settings.draft_ttl == 1800
+
+    @pytest.mark.parametrize(("raw", "value"), [("on", True), ("OFF", False), (" off ", False)])
+    def test_back_translation_is_on_or_off(self, raw: str, value: bool) -> None:
+        assert build(BACK_TRANSLATION=raw).back_translation is value
+
+    def test_back_translation_rejects_anything_else(self) -> None:
+        assert rejected_keys(BACK_TRANSLATION="yes") == ["BACK_TRANSLATION"]
+
+    @pytest.mark.parametrize("raw", ["59", "7201", "soon"])
+    def test_draft_ttl_rejects_values_out_of_range(self, raw: str) -> None:
+        assert rejected_keys(DRAFT_TTL=raw) == ["DRAFT_TTL"]
+
+    def test_draft_ttl_accepts_its_range(self) -> None:
+        assert build(DRAFT_TTL="60").draft_ttl == 60
+        assert build(DRAFT_TTL="7200").draft_ttl == 7200

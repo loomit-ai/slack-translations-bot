@@ -125,6 +125,11 @@ class TestAcknowledgement:
             "member_left_channel",
             "message_event",
             "translate_offer",
+            # tests/integration/test_reply.py: the reply flow's acknowledgement tests.
+            "reply_open",
+            "reply_modal",
+            "draft_*",
+            "draft_authorize",
         }
         assert set(h.app.listener_names) == covered
 

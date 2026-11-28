@@ -23,6 +23,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from slack_translator.actions.classify_message import ClassifyMessage, IntakePolicy
 from slack_translator.actions.complete_authorization import CompleteAuthorization
+from slack_translator.actions.reply_to_draft import ReplyPolicy, ReplyToDraft
 from slack_translator.actions.send_offers import SendOffers
 from slack_translator.actions.translate_message import (
     HomeWorkspace,
@@ -33,10 +34,11 @@ from slack_translator.delivery import adapters
 from slack_translator.delivery.background import TaskRegistry
 from slack_translator.delivery.http.health import Readiness, build_health_app
 from slack_translator.delivery.http.oauth import oauth_routes
-from slack_translator.delivery.listeners import register_all, token_events
+from slack_translator.delivery.listeners import register_all, reply, token_events
 from slack_translator.delivery.listeners.context import ListenerContext
 from slack_translator.delivery.settings import Settings
 from slack_translator.delivery.views.presenter import SlackReadPresenter
+from slack_translator.delivery.views.reply_cards import SlackDraftPresenter
 from slack_translator.domain.authorization import AuthorizationLinks
 from slack_translator.domain.boundary import channel_is_allowed
 from slack_translator.domain.ports import (
@@ -50,14 +52,19 @@ from slack_translator.domain.ports import (
 )
 from slack_translator.infrastructure.authorization_links import SignedAuthorizationLinks
 from slack_translator.infrastructure.dedupe import DuplicateGuard
+from slack_translator.infrastructure.memory_draft_store import MemoryDraftStore
+from slack_translator.infrastructure.permalinks import SlackPermalinks
 from slack_translator.infrastructure.slack_gateway import SlackGateway
 from slack_translator.infrastructure.slack_oauth import SlackOAuth
 from slack_translator.infrastructure.system_clock import SystemClock
 from slack_translator.infrastructure.telemetry import LogTelemetry
+from slack_translator.infrastructure.user_reply_poster import SlackUserReplyPoster, build_client
 
 SLACK_API = "https://slack.com/api/"
 EMAIL_SCOPE = "users:read.email"
 SHUTDOWN_GRACE = 10.0
+# ADR-009: expired draft text is removed from memory within a minute.
+DRAFT_SWEEP_INTERVAL = 30.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +141,12 @@ class Application:
         authorization_links: AuthorizationLinks | None = None,
         complete_authorization: CompleteAuthorization | None = None,
         extra_routes: Sequence[web.RouteDef] = (),
+        reply: ReplyToDraft | None = None,
+        drafts: MemoryDraftStore | None = None,
     ) -> None:
         self.settings = settings
+        self.reply = reply
+        self.drafts = drafts
         self.tokens = tokens
         self.authorization_links = authorization_links
         self.complete_authorization = complete_authorization
@@ -221,6 +232,7 @@ class Application:
         await handler.connect_async()
         self.readiness.transport_connected = handler.client.is_connected
         self.mark_ready()
+        sweeper = asyncio.ensure_future(self._sweep_drafts())
 
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -229,11 +241,17 @@ class Application:
         await stop.wait()
 
         self.readiness.ready = False
+        sweeper.cancel()
         await handler.close_async()
         await self.registry.drain(within=SHUTDOWN_GRACE)
         await runner.cleanup()
         await self.close()
         self._telemetry.shutdown()
+
+    async def _sweep_drafts(self) -> None:
+        while self.drafts is not None:
+            await asyncio.sleep(DRAFT_SWEEP_INTERVAL)
+            self.drafts.sweep()
 
     async def close(self) -> None:
         for closer in self._closers:
@@ -374,19 +392,55 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         )
         oauth_paths = oauth_routes(complete, urlsplit(settings.oauth_redirect_url).path)
 
-    listener_names = register_all(
-        bolt,
-        ListenerContext(
-            translate_message=translate_message,
-            classify_message=classify_message,
-            offers=send_offers,
-            served=gateway,
-            home=home,
-            registry=registry,
-            telemetry=telemetry,
-            clock=clock,
-        ),
+    context = ListenerContext(
+        translate_message=translate_message,
+        classify_message=classify_message,
+        offers=send_offers,
+        served=gateway,
+        home=home,
+        registry=registry,
+        telemetry=telemetry,
+        clock=clock,
     )
+    listener_names = register_all(bolt, context)
+    # 0.3 · Reply in the thread (FLOW-04, FLOW-05, FLOW-07, FLOW-10). One adapter serves the
+    # reading, reply and verification translations until each gets its own prompt (20.3).
+    drafts = MemoryDraftStore(clock.now, settings.draft_ttl)
+    reply_to_draft = ReplyToDraft(
+        policy=ReplyPolicy(
+            allowlist=settings.channel_allowlist,
+            languages=settings.language_seed,
+            read_language=settings.read_language,
+            member_email_domains=settings.member_email_domains,
+            translator_timeout=settings.translator_timeout,
+            min_confidence=settings.classifier_min_confidence,
+            classifier_timeout=settings.classifier_timeout,
+        ),
+        home=home,
+        directory=gateway,
+        served=gateway,
+        responder=gateway,
+        store=drafts,
+        tokens=tokens,
+        poster=SlackUserReplyPoster(build_client(overrides.slack_api_base_url), telemetry),
+        permalinks=SlackPermalinks(client, telemetry),
+        classifier=classifier,
+        reply_translator=translator,
+        verify_translator=translator,
+        presenter=SlackDraftPresenter(
+            settings.language_seed,
+            settings.read_language,
+            verify_button=settings.back_translation,
+        ),
+        telemetry=telemetry,
+        clock=clock,
+        links=links,
+    )
+    if complete is not None:
+        complete.after_authorization = reply_to_draft.after_authorization
+        complete.after_save_failure = reply_to_draft.after_save_failure
+    reply.register(bolt, context, reply_to_draft)
+    listener_names = (*listener_names, *reply.NAMES)
     if tokens is not None:
         token_events.register(bolt, tokens=tokens, telemetry=telemetry)
         listener_names = (*listener_names, token_events.REVOKED, token_events.UNINSTALLED)
@@ -416,4 +470,6 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         links,
         complete,
         oauth_paths,
+        reply_to_draft,
+        drafts,
     )

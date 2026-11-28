@@ -103,6 +103,9 @@ class Translated:
     text: str
     source_language: str | None
     source_language_code: LanguageCode | None = None
+    # 0.3 · The Reply button (UI-21): its SLK-02 value, and the customer language it names.
+    reply_value: str | None = None
+    reply_language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

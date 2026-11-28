@@ -836,3 +836,30 @@ async def test_outside_a_thread_a_spent_address_falls_back_to_ephemeral() -> Non
 
     assert r.responder.routes() == [("ephemeral", None)]
     assert r.responder.shown[0].text.startswith("Sent")
+
+
+async def test_a_failed_token_save_offers_a_fresh_authorize_and_cancel() -> None:
+    r = rig(tokens=False)
+    await previewed(r)
+    await r.action.click(click("send"))
+    r.responder.shown.clear()
+
+    await r.action.after_save_failure(DRAFT_ID)
+
+    card = r.responder.shown[0]
+    assert card.text == (
+        "We couldn’t save your authorization. Your message is still a draft. "
+        "Choose Authorize to try again or Cancel to discard it."
+    )
+    assert card.blocks[0]["text"]["type"] == "plain_text"
+    authorize, cancel = card.blocks[-1]["elements"]
+    assert (authorize["action_id"], cancel["action_id"]) == ("draft_authorize", "draft_cancel")
+    assert authorize["url"].startswith("https://slack.com/oauth/v2/authorize")
+    assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
+    assert r.poster.posts == []
+
+
+async def test_a_failed_token_save_for_a_gone_draft_shows_nothing() -> None:
+    r = rig()
+    await r.action.after_save_failure(DRAFT_ID)
+    assert r.responder.shown == []

@@ -148,3 +148,33 @@ def test_more_sections_than_fit_are_cut_with_a_notice_that_counts_the_characters
     assert len(message.blocks) <= 50
     last = section_texts(message.blocks)[-1]
     assert "Showing the first" in last and f"of {len(text)} characters" in last
+
+
+def test_the_reply_button_comes_last_and_the_text_and_fallback_are_unchanged() -> None:
+    from slack_translator.delivery.views.reply_cards import reply_button
+
+    plain = result_message("English translation from Korean", "Where is the blue box?")
+    message = result_message(
+        "English translation from Korean",
+        "Where is the blue box?",
+        reply_button("Korean", '{"v":1}'),
+    )
+
+    assert message.text == plain.text
+    assert list(message.blocks[:-1]) == list(plain.blocks)
+    (button,) = message.blocks[-1]["elements"]
+    assert (button["action_id"], button["text"]["text"], button["value"]) == (
+        "reply_open",
+        "Reply in Korean",
+        '{"v":1}',
+    )
+
+
+def test_the_reply_button_takes_one_block_from_the_text_budget() -> None:
+    from slack_translator.delivery.views.reply_cards import reply_button
+
+    text = ("x" * (SECTION_LIMIT - 1) + "\n") * 60
+    message = result_message("English translation", text, reply_button(None, "{}"))
+
+    assert len(message.blocks) <= 50
+    assert message.blocks[-1]["elements"][0]["text"]["text"] == "Reply"

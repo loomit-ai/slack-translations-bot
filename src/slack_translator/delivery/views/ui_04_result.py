@@ -13,7 +13,8 @@ The top-level fallback text has its own limit (40,000 characters). Beyond it the
 a pointer to the message, and the blocks still carry every character.
 """
 
-from typing import Final
+from collections.abc import Mapping
+from typing import Any, Final
 
 from slack_translator.domain.messages import PrivateMessage
 
@@ -47,12 +48,16 @@ def split_sections(text: str, limit: int = SECTION_LIMIT) -> list[str]:
     return chunks
 
 
-def result_message(heading: str, translation: str) -> PrivateMessage:
+def result_message(
+    heading: str, translation: str, reply: Mapping[str, Any] | None = None
+) -> PrivateMessage:
+    """`reply` is the Reply button (0.3, UI-21); it takes one block from the text's budget."""
     chunks = split_sections(translation)
     shown = translation
     note: str | None = None
-    if len(chunks) > MAX_RESULT_SECTIONS:
-        chunks = chunks[:MAX_RESULT_SECTIONS]
+    budget = MAX_RESULT_SECTIONS - (1 if reply is not None else 0)
+    if len(chunks) > budget:
+        chunks = chunks[:budget]
         shown = "".join(chunks)
         note = (
             f"Showing the first {len(shown)} of {len(translation)} characters. "
@@ -63,6 +68,8 @@ def result_message(heading: str, translation: str) -> PrivateMessage:
     blocks.extend(_section(chunk, verbatim=True) for chunk in chunks if chunk.strip())
     if note is not None:
         blocks.append(_section(note))
+    if reply is not None:
+        blocks.append({"type": "actions", "elements": [dict(reply)]})
     return PrivateMessage(text=_fallback(heading, shown, note), blocks=blocks)
 
 

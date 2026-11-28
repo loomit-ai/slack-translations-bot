@@ -342,8 +342,35 @@ class TranslateMessage:
             text=shown,
             source_language=source_name,
             source_language_code=hint,
+            reply_value=self._reply_value(request, decision),
+            reply_language=self._customer_language_name(hint),
         )
         await self._finish(request, outcome, "shown", self._policy.read_language, hint)
+
+    @staticmethod
+    def _reply_value(request: TranslateRequest, decision: ReadDecision) -> str:
+        """SLK-02 for the Reply button (flow step 13, 20.11): where the reply goes, the language
+        of the answered message and, for Chinese, its script."""
+        hinted = decision if isinstance(decision, Hinted) else None
+        return encode(
+            ActionValue(
+                channel=request.channel,
+                ts=request.ref.ts,
+                thread_root_ts=request.ref.thread_root_ts,
+                language=hinted.code if hinted is not None else None,
+                script=hinted.script if hinted is not None and hinted.code == "zh" else None,
+            )
+        )
+
+    def _customer_language_name(self, code: LanguageCode | None) -> str | None:
+        return next(
+            (
+                lang.name
+                for lang in self._policy.languages
+                if lang.code == code and lang.role == "customer"
+            ),
+            None,
+        )
 
     def _hint_from_offer(self, request: TranslateRequest) -> ReadDecision:
         """An offer names the language, so there is no detection (FLOW-03). The click translates

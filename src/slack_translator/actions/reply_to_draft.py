@@ -692,15 +692,21 @@ class ReplyToDraft:
         self, draft: Draft, url: ResponseUrl | None, *, card_removed: bool = False
     ) -> None:
         """FLOW-06 step 1: UI-27 in place of the preview; the draft stays `ready`."""
-        link: str | None = None
-        if self._links is not None:
-            try:
-                link = self._links.link_for(draft.owner_id, draft.draft_id)
-            except Exception as error:
-                self._unexpected(error)
         await self._show_result(
-            draft, self._presenter.authorize(draft, link), url, card_removed=card_removed
+            draft,
+            self._presenter.authorize(draft, self._link_for(draft)),
+            url,
+            card_removed=card_removed,
         )
+
+    def _link_for(self, draft: Draft) -> str | None:
+        if self._links is None:
+            return None
+        try:
+            return self._links.link_for(draft.owner_id, draft.draft_id)
+        except Exception as error:
+            self._unexpected(error)
+            return None
 
     async def _forget_token(self, owner: str) -> None:
         if self._tokens is None:
@@ -727,6 +733,19 @@ class ReplyToDraft:
         message = self._presenter.preview(current, thread_link=await self._thread_link(current))
         await self._show_result(current, message, current.response_url, card_removed=False)
         return True
+
+    async def after_save_failure(self, draft_id: str) -> None:
+        """UI-28: the token could not be stored. Offer Authorize again, with a fresh link
+        because the callback used up the old state, and Cancel. Nothing if the draft is gone."""
+        current = self._store.get(draft_id)
+        if not isinstance(current, Draft):
+            return
+        await self._show_result(
+            current,
+            self._presenter.save_failed(current, self._link_for(current)),
+            current.response_url,
+            card_removed=False,
+        )
 
     # --- Showing cards (20.6) ----------------------------------------------------------------
 

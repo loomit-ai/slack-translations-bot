@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     slack_client_secret: SecretStr | None = None
     oauth_redirect_url: str | None = None
     oauth_state_secret: SecretStr | None = None
+    # CFG-24 (decision 6): only shows or hides the Verify translation button
+    back_translation: Annotated[bool, NoDecode] = True
+    # CFG-26: seconds an unsent draft lives after the member's last action
+    draft_ttl: Annotated[int, Field(ge=60, le=7200)] = 1800
 
     @classmethod
     def settings_customise_sources(
@@ -106,6 +110,15 @@ class Settings(BaseSettings):
     def from_environ(cls, environ: Mapping[str, str]) -> Self:
         values = {key.lower(): value for key, value in environ.items() if value.strip() != ""}
         return cls.model_validate(values)
+
+    @field_validator("back_translation", mode="before")
+    @classmethod
+    def _on_or_off(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if value.strip().lower() not in ("on", "off"):
+            raise ValueError("must be on or off")
+        return value.strip().lower() == "on"
 
     @field_validator("channel_allowlist", mode="before")
     @classmethod

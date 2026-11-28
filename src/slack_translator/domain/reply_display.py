@@ -59,13 +59,17 @@ class DraftPresenter(Protocol):
         stale_note: bool = False,
         rejection: Rejection | None = None,
     ) -> PrivateMessage:
-        """The card for the draft's current state: UI-24 when `ready`, UI-23 when `failed` or
-        `check_failed`, UI-31 when `unknown`. `stale_note` adds UI-29's note; `rejection` UI-32's
-        sentence."""
+        """The card for the draft's current state: UI-24 when `ready`, with the verification
+        area of decision 6, UI-23 when `failed`, UI-31 when `unknown`. `stale_note` adds UI-29's
+        note; `rejection` UI-32's sentence."""
         ...
 
     def authorize(self, draft: Draft, link: str | None) -> PrivateMessage:
         """UI-27. Without a link only Cancel is offered."""
+        ...
+
+    def save_failed(self, draft: Draft, link: str | None) -> PrivateMessage:
+        """UI-28: the token could not be stored; Authorize again with a fresh link, or Cancel."""
         ...
 
     def status(self, status: Status) -> PrivateMessage: ...

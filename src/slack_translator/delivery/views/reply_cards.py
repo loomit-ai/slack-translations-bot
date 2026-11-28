@@ -213,6 +213,15 @@ class SlackDraftPresenter:
             "After authorization, review this reply and choose Send.",
             plain=True,
         )
+        return self._authorize_actions(card, draft, link)
+
+    def save_failed(self, draft: Draft, link: str | None) -> PrivateMessage:
+        card = _Card()
+        card.line(SAVE_FAILED, plain=True)
+        message = self._authorize_actions(card, draft, link)
+        return PrivateMessage(text=SAVE_FAILED, blocks=message.blocks)
+
+    def _authorize_actions(self, card: "_Card", draft: Draft, link: str | None) -> PrivateMessage:
         buttons: list[dict[str, Any]] = []
         names: list[str] = []
         if link is not None:
@@ -370,6 +379,10 @@ class SlackDraftPresenter:
 
 
 _UNKNOWN: Final = "It may have been sent, check the thread."
+SAVE_FAILED: Final = (
+    "We couldn’t save your authorization. Your message is still a draft. "
+    "Choose Authorize to try again or Cancel to discard it."
+)
 
 
 class _Card:
