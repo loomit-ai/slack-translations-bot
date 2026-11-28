@@ -2,7 +2,7 @@
 UV ?= uv
 IMAGE ?= slack-translator:dev
 
-.PHONY: help install run dev test coverage lint format typecheck imports guards check clean image fake-translator translate-one translate-file translation-page
+.PHONY: help install run dev test coverage lint format typecheck imports guards check drill clean image fake-translator translate-one translate-file translation-page
 
 help: ## Show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-16s %s\n", $$1, $$2}'
@@ -39,6 +39,9 @@ coverage: ## Tests with line and branch coverage; fails below the floor in pypro
 	$(UV) run pytest -m "not live" --cov
 
 check: lint typecheck imports guards coverage ## Everything CI would run, tests included
+
+drill: ## Drive the real app against a fake Slack and a fake translator; PASS/FAIL per SL-001 row
+	$(UV) run python -m tests.support.drill
 
 clean: ## Remove caches and build output
 	rm -rf .pytest_cache .ruff_cache .import_linter_cache .coverage htmlcov dist build

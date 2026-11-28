@@ -26,6 +26,29 @@ All configuration comes from environment variables. `.env.example` lists every k
 the Architecture contract explains each one. A rejected value stops the process with exit code 1
 and a list of key names. Values are never printed.
 
+## Run the live-run drill
+
+```sh
+make drill   # about 10 seconds, no Slack app and no keys
+```
+
+`make drill` drives the real app (Bolt, Lingua and the translator adapter) against a fake Slack and
+the fake translator, which it starts as a subprocess in the modes it needs. It prints one PASS or
+FAIL line per row, with call counts and a correlation ID, and exits non-zero when any row fails.
+It is not part of `make check`, but the same rows run as tests in
+`tests/integration/test_drill.py`, so `make check` fails when a row would.
+
+| Row | What it shows |
+| --- | --- |
+| D1 | The translator hangs: two timed-out attempts under one correlation ID, then the private error card with Retry, and nothing for anyone else. |
+| D2 | Retry after one 503: the source is read once and classified once, the translator is called twice, and the member sees Translating…, An error has occurred…, then one result. |
+| D3 | The source is deleted before Retry: "This message is no longer available." and no model calls. |
+| D4 | Log scan at INFO and DEBUG: no source text, result, echoed error text or API key in any log line or counter, raw or JSON-escaped. |
+| D5.1 to D5.9 | The server side of the SL-001 table: Korean and French headings, thread reply, already English, formatting tokens, no text, unserved channel, outside workspace, and an instruction-like message. |
+
+It cannot show what only a real Slack client shows: who else sees a message, a card replaced in
+place, the raw payload fields, or whether the menu entry is offered. Those stay in SL-001.
+
 ## Try translations outside Slack
 
 Two terminal commands try how a model translates, with no Slack and no Slack tokens. They call the

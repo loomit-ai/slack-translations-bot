@@ -293,7 +293,8 @@ def _malformed(kind: MalformedKind) -> web.StreamResponse:
 def behavior_from_arguments(arguments: argparse.Namespace) -> tuple[list[Behavior], Behavior]:
     """The queue and the default that the command-line switches describe."""
     healthy = Answer(
-        delay=arguments.delay, text=obey_injected_instructions if arguments.obey else None
+        delay=arguments.delay,
+        text=obey_injected_instructions if arguments.obey else arguments.answer,
     )
     if arguments.hang:
         return [], Hang()
@@ -327,6 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--malformed", choices=get_args(MalformedKind), help="answer 200 but unusable"
     )
+    parser.add_argument("--answer", help="answer every healthy request with this fixed text")
     parser.add_argument("--hang", action="store_true", help="never answer")
     parser.add_argument("--obey", action="store_true", help="obey instructions found in the text")
     return parser
