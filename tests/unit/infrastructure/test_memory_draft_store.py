@@ -213,3 +213,13 @@ def test_release_and_finish_of_an_unknown_draft_do_nothing() -> None:
     s.finish("A" * 22, "sent")
     s.note_response_url("A" * 22, ResponseUrl("https://hooks.slack.test/r"))
     assert s.get("A" * 22) is None
+
+
+def test_the_entry_is_remembered_with_the_outcome() -> None:
+    s, clock = store()
+    s.create(make(entry="command"))
+    assert s.entry_of("A" * 22) == "command"
+    s.finish("A" * 22, "sent")
+    assert s.entry_of("A" * 22) == "command"
+    clock.advance(TTL)
+    assert s.entry_of("A" * 22) is None

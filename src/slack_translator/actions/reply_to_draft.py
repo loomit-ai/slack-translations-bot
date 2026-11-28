@@ -989,8 +989,10 @@ class ReplyToDraft:
 
     async def _show_gone(self, click: DraftClick, gone: Gone) -> None:
         """UI-33 for a click on a finished or forgotten draft, where the clicked card is."""
+        # A finished draft is remembered with its entry; a forgotten one is worded as a reply.
+        entry = self._store.entry_of(click.button.draft_id)
         message = self._presenter.gone(
-            gone, entry="reply", in_thread=click.card_thread_ts is not None
+            gone, entry=entry or "reply", in_thread=click.card_thread_ts is not None
         )
         if click.card_thread_ts is None:
             if click.response_url is not None and await self._via_url(

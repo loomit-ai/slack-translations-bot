@@ -18,6 +18,7 @@ from slack_translator.domain.drafts import (
     Draft,
     DraftRefusal,
     DraftState,
+    Entry,
     FailureReason,
     Finished,
     Verification,
@@ -45,7 +46,7 @@ class MemoryDraftStore:
         self._max_per_owner = max_per_owner
         self._max_total = max_total
         self._drafts: dict[str, Draft] = {}
-        self._finished: dict[str, tuple[Finished, float, str]] = {}
+        self._finished: dict[str, tuple[Finished, float, str, Entry]] = {}
 
     def create(self, draft: Draft) -> None:
         self.sweep()
@@ -73,6 +74,14 @@ class MemoryDraftStore:
             return draft.owner_id
         finished = self._finished.get(draft_id)
         return finished[2] if finished is not None else None
+
+    def entry_of(self, draft_id: str) -> Entry | None:
+        self.sweep()
+        draft = self._drafts.get(draft_id)
+        if draft is not None:
+            return draft.entry
+        finished = self._finished.get(draft_id)
+        return finished[3] if finished is not None else None
 
     def begin_change(
         self,
@@ -195,7 +204,12 @@ class MemoryDraftStore:
         draft = self._drafts.pop(draft_id, None)
         if draft is None:
             return
-        self._finished[draft_id] = (outcome, draft.touched_at + self._ttl, draft.owner_id)
+        self._finished[draft_id] = (
+            outcome,
+            draft.touched_at + self._ttl,
+            draft.owner_id,
+            draft.entry,
+        )
 
     def cancel(self, draft_id: str, owner_id: str) -> Finished | DraftRefusal:
         draft = self._owned(draft_id, owner_id)
@@ -226,7 +240,9 @@ class MemoryDraftStore:
             if draft.state != "sending" and now - draft.touched_at >= self._ttl
         ]:
             del self._drafts[draft_id]
-        for draft_id in [key for key, (_, until, _owner) in self._finished.items() if now >= until]:
+        for draft_id in [
+            key for key, (_, until, _owner, _entry) in self._finished.items() if now >= until
+        ]:
             del self._finished[draft_id]
 
     def _owned(self, draft_id: str, owner_id: str) -> Draft | DraftRefusal:

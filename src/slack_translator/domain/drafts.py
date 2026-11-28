@@ -171,6 +171,10 @@ class DraftStore(Protocol):
         finished draft is answered only to its owner (REQ-15)."""
         ...
 
+    def entry_of(self, draft_id: str) -> Entry | None:
+        """Reply or command, while remembered, so UI-33 can word a finished draft (F04-1)."""
+        ...
+
     def open_count(self) -> int: ...
 
 

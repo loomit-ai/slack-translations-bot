@@ -1221,3 +1221,14 @@ async def test_the_help_names_the_installed_command() -> None:
     )
     await r.action.command(command("nonsense"))
     assert r.responder.shown[0].text.startswith('Use /translate-dev "language" "message".')
+
+
+async def test_a_click_on_a_sent_command_draft_says_message_not_reply() -> None:
+    r = rig()
+    await r.action.command(command('"Korean" "Hello there"'))
+    await r.action.click(click("send"))
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    assert r.responder.shown[0].text == "This message has already been sent."
