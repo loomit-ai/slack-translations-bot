@@ -18,6 +18,7 @@ from slack_translator.domain.drafts import (
     EditMetadata,
     Entry,
     InputProblem,
+    ReplyTarget,
     encode_button,
     encode_metadata,
     outbound_text,
@@ -109,8 +110,10 @@ class SlackDraftPresenter:
         read_language: str,
         *,
         verify_button: bool,
+        command: str = "/translate",
     ) -> None:
         self._languages = tuple(languages)
+        self._command = command  # CFG-25: the installed environment's command name
         self._read_language = read_language
         self._verify_button = verify_button  # CFG-24 only shows or hides it (decision 6)
 
@@ -278,7 +281,7 @@ class SlackDraftPresenter:
         elif entry == "command":
             sentence = (
                 "This draft has expired. If you already chose Send, check the channel before "
-                "starting again with /translate."
+                f"starting again with {self._command}."
             )
         else:
             sentence = (
@@ -286,6 +289,23 @@ class SlackDraftPresenter:
                 "starting again from Reply."
             )
         return _single(sentence)
+
+    def command_help(self, targets: Sequence[ReplyTarget]) -> PrivateMessage:
+        """UI-34, in reading order. The example uses the first configured language."""
+        if not targets:
+            return _single(NOTICES["no_languages"])
+        sentences = [
+            f'Use {self._command} "language" "message".',
+            f"Available languages: {', '.join(t.name for t in targets)}.",
+            f'Example: {self._command} "{targets[0].name}" "The blue box arrives on Tuesday."',
+        ]
+        return PrivateMessage(
+            text="\n".join(sentences),
+            blocks=[
+                {"type": "section", "text": {"type": "plain_text", "text": sentence}}
+                for sentence in sentences
+            ],
+        )
 
     def notice(self, notice: Notice) -> PrivateMessage:
         if notice == "not_allowed":
@@ -300,7 +320,11 @@ class SlackDraftPresenter:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"Reply in the thread in <#{composer.channel}>",
+                    "text": (
+                        f"New message in <#{composer.channel}>"
+                        if composer.top_level
+                        else f"Reply in the thread in <#{composer.channel}>"
+                    ),
                 },
             }
         ]

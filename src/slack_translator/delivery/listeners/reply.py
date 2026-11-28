@@ -16,6 +16,7 @@ from slack_bolt.async_app import AsyncAck, AsyncApp
 from slack_translator.actions.reply_to_draft import Accepted, Invalid, ReplyToDraft
 from slack_translator.delivery.listeners.context import ListenerContext
 from slack_translator.delivery.reply_payloads import (
+    parse_command,
     parse_draft_click,
     parse_reply_open,
     parse_submission,
@@ -36,7 +37,22 @@ DRAFT_BUTTONS: Final = re.compile("^(" + "|".join(DRAFT_ACTIONS) + ")$")
 NAMES: Final = (REPLY_OPEN, REPLY_MODAL, TRANSLATION_MODAL, "draft_*", AUTHORIZE)
 
 
-def register(app: AsyncApp, context: ListenerContext, reply: ReplyToDraft) -> None:
+def register(
+    app: AsyncApp, context: ListenerContext, reply: ReplyToDraft, command: str = "/translate"
+) -> None:
+    @app.command(command)
+    async def translate_command(ack: AsyncAck, body: dict[str, Any]) -> None:
+        # FLOW-09: an empty acknowledgement, so Slack shows nothing; the preview follows.
+        started = context.clock.now()
+        await ack()
+        context.telemetry.ack_observed(kind="action", seconds=context.clock.now() - started)
+        invocation = parse_command(body, correlation_id=uuid.uuid4().hex)
+        if invocation is None:
+            context.telemetry.internal_error(exception_type="InvalidPayload", correlation_id=None)
+            return
+        with correlation_scope(invocation.correlation_id):
+            await context.registry.run(reply.command(invocation))
+
     @app.action(REPLY_OPEN)
     async def reply_open(ack: AsyncAck, body: dict[str, Any]) -> None:
         started = context.clock.now()

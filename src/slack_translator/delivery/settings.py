@@ -31,6 +31,7 @@ from slack_translator.domain.languages import (
 DEFAULT_LANGUAGE_SEED = "en:team,es:team,ru:customer,ko:customer,vi:customer,zh:customer"
 
 _CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{8,}$")
+_COMMAND = re.compile(r"/[a-z0-9_-]{1,31}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
 _PLAIN_DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 DEFAULT_MEMBER_EMAIL_DOMAINS = frozenset({"x3mads.com", "loomit.ai"})
@@ -94,6 +95,9 @@ class Settings(BaseSettings):
     back_translation: Annotated[bool, NoDecode] = True
     # CFG-26: seconds an unsent draft lives after the member's last action
     draft_ttl: Annotated[int, Field(ge=60, le=7200)] = 1800
+    # CFG-25: the installed environment's command. The apps share one workspace, so development
+    # and staging each need their own name (/translate-dev, /translate-staging); see the manifests.
+    slash_command: str = "/translate"
 
     @classmethod
     def settings_customise_sources(
@@ -110,6 +114,13 @@ class Settings(BaseSettings):
     def from_environ(cls, environ: Mapping[str, str]) -> Self:
         values = {key.lower(): value for key, value in environ.items() if value.strip() != ""}
         return cls.model_validate(values)
+
+    @field_validator("slash_command")
+    @classmethod
+    def _command_name(cls, value: str) -> str:
+        if not _COMMAND.fullmatch(value):
+            raise ValueError("must look like /translate: a slash, then lowercase letters, - or _")
+        return value
 
     @field_validator("back_translation", mode="before")
     @classmethod

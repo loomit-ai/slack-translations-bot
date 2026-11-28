@@ -129,6 +129,7 @@ class TestAcknowledgement:
             "reply_open",
             "reply_modal",
             "translation_edit",
+            "/translate",
             "draft_*",
             "draft_authorize",
         }

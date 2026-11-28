@@ -48,6 +48,7 @@ from tests.support.payloads import (
     shortcut_payload,
 )
 from tests.support.reply_payloads import (
+    command_payload,
     draft_click_payload,
     reply_open_payload,
     reply_submission,
@@ -344,6 +345,12 @@ class Scene:
         metadata = views[0].payload["view"]["private_metadata"]
         await self._dispatch(reply_submission(metadata, text=text, target=target), window)
         return window, self.draft()
+
+    async def command(self, text: str) -> Window:
+        """`/translate` with `text` as the member types it (FLOW-09)."""
+        window = self.mark()
+        payload = command_payload(text, response_url=self.slack.response_url("command"))
+        return await self._dispatch(payload, window)
 
     def draft(self) -> Draft | None:
         """The newest open draft, as the store holds it."""
@@ -841,6 +848,48 @@ async def drill_r(factory: TranslatorFactory) -> list[Row]:
         )
         sends = [e.get("edited") for e in w.named("reply.send")]
         row.expect("counted as edited", sends == [True], sends)
+        rows.append(row)
+
+    async with scene(factory) as s:
+        w = await s.command(f"“coreano” “{REPLY}”")
+        row = w.row("R8", "/translate: private preview, then Send posts once at the top level")
+        cards = _cards(w)
+        row.expect("one private preview", len(cards) == 1, w.texts())
+        card = cards[0] if cards else {}
+        row.expect(
+            "a new private message through the command's address",
+            card.get("response_type") == "ephemeral" and card.get("replace_original") is False,
+        )
+        row.expect(
+            "Review your message", str(card.get("text", "")).startswith("Review your message")
+        )
+        row.expect("nothing posted yet", w.member_posts == [])
+        draft = s.draft()
+        if draft is not None:
+            await s.click("draft_send", draft, window=w)
+        posts = w.member_posts
+        row.expect("one post", len(posts) == 1, len(posts))
+        post = posts[0] if posts else {}
+        row.expect(
+            "top level, the previewed text",
+            "thread_ts" not in post and post.get("text") == f"{FAKE_PREFIX}{REPLY}",
+        )
+        entries = [e.get("entry") for e in w.named("reply.send")]
+        row.expect("counted as a command send", entries == ["command"], entries)
+        row.expect("no public write", w.public_writes == [], w.public_writes)
+        rows.append(row)
+
+        w = await s.command("Korean please translate this")
+        row = w.row("R9", "/translate without quotes: usage help, zero model calls")
+        row.expect("zero model calls", w.no_model_calls(), w.counts())
+        help_text = "\n".join(w.texts())
+        row.expect(
+            "names the command and the customer languages",
+            help_text.startswith('Use /translate "language" "message".')
+            and "Available languages: Russian, Korean, Vietnamese, Chinese (Simplified)."
+            in help_text,
+            help_text,
+        )
         rows.append(row)
     return rows
 

@@ -326,3 +326,26 @@ async def test_an_edited_translation_is_posted_as_typed_through_the_real_app(
     await r.deliver_and_settle(draft_click(r, "draft_send", r.draft()))
     (post,) = r.slack.member_posts()
     assert post.payload["text"] == "파란 상자는 수요일에 와요."
+
+
+async def test_the_command_is_acknowledged_first_then_previewed_and_sent_at_the_top_level(
+    r: ReplyHarness,
+) -> None:
+    from tests.support.reply_payloads import command_payload
+
+    response, elapsed = await r.deliver(
+        command_payload('"Korean" "' + REPLY + '"', response_url=r.slack.response_url("cmd"))
+    )
+    await r.app.registry.drain()
+
+    assert response is not None and response.status == 200 and elapsed < 1
+    assert response.body == ""
+    assert r.timeline.index("telemetry:ack_observed") < r.timeline.index("translator")
+    preview = [c for c in r.slack.calls if c.method == "response_url"][-1].payload
+    assert preview["response_type"] == "ephemeral" and preview["replace_original"] is False
+    assert preview["text"].startswith("Review your message")
+
+    await r.deliver_and_settle(draft_click(r, "draft_send", r.draft()))
+    (post,) = r.slack.member_posts()
+    assert post.payload["text"] == KOREAN and "thread_ts" not in post.payload
+    r.slack.assert_no_public_writes()

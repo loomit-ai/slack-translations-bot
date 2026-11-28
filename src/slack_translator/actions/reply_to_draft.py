@@ -20,6 +20,7 @@ from typing import Final, Literal, Protocol
 from slack_translator.domain.action_values import ActionValue
 from slack_translator.domain.boundary import channel_is_allowed, membership
 from slack_translator.domain.call_context import attempt_scope
+from slack_translator.domain.command import parse_command
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.drafts import (
     MAX_INPUT_CHARS,
@@ -159,6 +160,18 @@ class DraftClick:
     trigger_id: str | None
     channel: str
     card_thread_ts: str | None  # the thread the clicked card sits in, from the payload
+
+
+@dataclass(frozen=True, slots=True)
+class CommandInvocation:
+    """`/translate "language" "message"` (FLOW-09). The text is the member's reply."""
+
+    correlation_id: str
+    user_id: str
+    team_id: str | None
+    channel: str
+    text: str
+    response_url: ResponseUrl | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,6 +433,65 @@ class ReplyToDraft:
         self._trace_draft("changed", submission.correlation_id)
         return Accepted(changed.draft_id, changed.version, first=False)
 
+    # --- FLOW-09 · /translate (0.4) ------------------------------------------------------------
+
+    async def command(self, invocation: CommandInvocation) -> None:
+        """A new top-level draft from the command. Outsiders get nothing; an unserved channel
+        gets UI-09; anything that does not parse gets UI-34. Sends nothing until Send."""
+        verdict = await self._member(
+            invocation.user_id, invocation.team_id, invocation.correlation_id
+        )
+        if verdict != "member":
+            self._refuse(verdict, invocation.correlation_id, invocation.channel, entry="command")
+            return
+        served = channel_is_allowed(
+            invocation.channel, self._policy.allowlist
+        ) and await self._served.is_served(invocation.channel)
+        if not served:
+            self._refuse("channel", invocation.correlation_id, invocation.channel, entry="command")
+            await self._notify(
+                invocation.channel,
+                invocation.user_id,
+                None,
+                invocation.response_url,
+                self._presenter.notice("not_allowed"),
+            )
+            return
+        parsed = parse_command(invocation.text, self._policy.languages)
+        if isinstance(parsed, str):
+            targets = reply_targets(self._policy.languages, None)
+            await self._notify(
+                invocation.channel,
+                invocation.user_id,
+                None,
+                invocation.response_url,
+                self._presenter.command_help(targets),
+            )
+            return
+        draft = Draft(
+            draft_id=self._new_id(),
+            version=1,
+            state="preparing",
+            owner_id=invocation.user_id,
+            entry="command",
+            channel=invocation.channel,
+            thread_ts=None,
+            source_ts=None,
+            preview_in_thread=False,
+            target=parsed.target,
+            source_text=parsed.text,
+            source_language=None,
+            translated_text=None,
+            edited=False,
+            verification=None,
+            response_url=invocation.response_url,
+            touched_at=self._clock.now(),
+        )
+        self._store.create(draft)
+        self._drafts_changed()
+        self._trace_draft("created", invocation.correlation_id)
+        await self.prepare(draft.draft_id, 1, first=True)
+
     # --- FLOW-04 steps 4 to 6 · translate, check, show ---------------------------------------
 
     async def prepare(self, draft_id: str, version: int, *, first: bool) -> None:
@@ -624,6 +696,7 @@ class ReplyToDraft:
                 source_text=draft.source_text,
                 edit=True,
                 warn_edited=draft.edited,
+                top_level=draft.entry == "command",
             )
         )
         if not await self._open_dialog(click.trigger_id, view):
@@ -845,6 +918,13 @@ class ReplyToDraft:
     async def _show_first(self, draft: Draft, message: PrivateMessage) -> None:
         """The first preview: `chat.postEphemeral`, in the thread only when the answered message
         was a thread reply (flow step 17)."""
+        # FLOW-09 step 3: through the command's response address, as a new private message.
+        if (
+            draft.entry == "command"
+            and draft.response_url is not None
+            and await self._via_url(draft.response_url, message, "new", None)
+        ):
+            return
         thread = draft.thread_ts if draft.preview_in_thread else None
         await self._ephemeral(draft.channel, draft.owner_id, message, thread)
 
@@ -1034,10 +1114,17 @@ class ReplyToDraft:
 
     # --- Telemetry ------------------------------------------------------------------------------
 
-    def _refuse(self, reason: RefusalReason, correlation_id: str, channel: str | None) -> None:
+    def _refuse(
+        self,
+        reason: RefusalReason,
+        correlation_id: str,
+        channel: str | None,
+        *,
+        entry: Literal["reply", "command"] = "reply",
+    ) -> None:
         self._telemetry.request_refused(
             reason=reason,
-            entry="reply",
+            entry=entry,
             correlation_id=correlation_id,
             team_id=None,
             channel_id=channel or "",

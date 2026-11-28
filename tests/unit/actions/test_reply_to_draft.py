@@ -19,6 +19,7 @@ from tests.support.fake_ports import (
 
 from slack_translator.actions.reply_to_draft import (
     Accepted,
+    CommandInvocation,
     DialogSubmission,
     DraftClick,
     Ignored,
@@ -1119,3 +1120,104 @@ async def test_a_translation_dialog_that_cannot_open_keeps_the_preview() -> None
 
     assert r.responder.routes() == [("ephemeral", None)]
     assert r.responder.shown[0].text == "The dialog couldn’t open. Choose Edit translation again."
+
+
+# --- FLOW-09 · /translate (0.4) ------------------------------------------------------------
+
+
+def command(text: str, *, user: str = MEMBER, channel: str = CHANNEL) -> CommandInvocation:
+    return CommandInvocation(
+        "c4", user, HOME, channel, text, ResponseUrl("https://hooks.slack.test/commands/r")
+    )
+
+
+async def test_the_command_previews_a_new_top_level_message_through_its_address() -> None:
+    r = rig()
+
+    await r.action.command(command('"coreano" "The blue box arrives on Tuesday."'))
+
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft)
+    assert (current.entry, current.thread_ts, current.preview_in_thread, current.target) == (
+        "command",
+        None,
+        False,
+        "ko",
+    )
+    (shown,) = r.responder.shown
+    assert (shown.route, shown.mode, shown.thread_ts) == ("url", "new", None)
+    assert shown.text.startswith("Review your message\nNew message in <#C0123ABCDE>")
+    assert "Send · Verify translation · Edit translation · Edit original · Cancel" in shown.text
+    assert r.poster.posts == []
+
+
+async def test_send_from_the_command_posts_at_the_top_level_once() -> None:
+    r = rig()
+    await r.action.command(command('"Korean" "The blue box arrives on Tuesday."'))
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    (post,) = r.poster.posts
+    assert (post.channel, post.thread_ts) == (CHANNEL, None)
+    assert last_card(r).text.startswith("Sent\nPosted as <@U0MEMBER> in <#C0123ABCDE>.")
+    assert "View sent message" in last_card(r).text
+    assert r.telemetry.named("reply_send")[0].fields["entry"] == "command"
+
+
+@pytest.mark.parametrize("text", ["", "Korean hello", '"Klingon" "hello"', '"Korean" "  "'])
+async def test_anything_that_does_not_parse_gets_the_usage_help(text: str) -> None:
+    r = rig()
+
+    await r.action.command(command(text))
+
+    (shown,) = r.responder.shown
+    assert shown.text == (
+        'Use /translate "language" "message".\n'
+        "Available languages: Russian, Korean, Chinese (Simplified).\n"
+        'Example: /translate "Russian" "The blue box arrives on Tuesday."'
+    )
+    assert (shown.route, shown.mode) == ("url", "new")
+    assert r.store.open_count() == 0 and r.translator.calls == []
+
+
+async def test_the_command_in_an_unserved_channel_gets_ui_09() -> None:
+    r = rig()
+    r.served.served.clear()
+
+    await r.action.command(command('"Korean" "hello"'))
+
+    assert r.responder.shown[0].text == "loomit Translator is unavailable in this channel."
+    assert r.translator.calls == []
+    refused = r.telemetry.named("request_refused")[0].fields
+    assert (refused["reason"], refused["entry"]) == ("channel", "command")
+
+
+async def test_an_outsider_running_the_command_gets_nothing() -> None:
+    r = rig()
+    r.directory.facts[MEMBER] = UserFacts(HOME, False, False, False, "gmail.com")
+
+    await r.action.command(command('"Korean" "hello"'))
+
+    assert r.responder.shown == [] and r.translator.calls == []
+
+
+async def test_a_command_draft_can_be_edited_then_cancelled() -> None:
+    r = rig()
+    await r.action.command(command('"Korean" "Hello there"'))
+
+    await r.action.click(click("edit_source"))
+    assert r.responder.modals[0]["blocks"][0]["text"]["text"] == "New message in <#C0123ABCDE>"
+
+    await r.action.click(click("cancel"))
+    assert r.store.get(DRAFT_ID) == "cancelled"
+    assert r.poster.posts == []
+
+
+async def test_the_help_names_the_installed_command() -> None:
+    r = rig()
+    r.action._presenter = SlackDraftPresenter(  # type: ignore[attr-defined]
+        LANGUAGES, "en", verify_button=True, command="/translate-dev"
+    )
+    await r.action.command(command("nonsense"))
+    assert r.responder.shown[0].text.startswith('Use /translate-dev "language" "message".')

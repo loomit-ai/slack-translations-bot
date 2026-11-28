@@ -48,6 +48,7 @@ class Composer:
     source_text: str | None = None
     edit: bool = False
     warn_edited: bool = False
+    top_level: bool = False  # a /translate draft: a new message, not a thread reply
 
 
 class DraftPresenter(Protocol):
@@ -85,6 +86,10 @@ class DraftPresenter(Protocol):
         ...
 
     def notice(self, notice: Notice) -> PrivateMessage: ...
+
+    def command_help(self, targets: Sequence[ReplyTarget]) -> PrivateMessage:
+        """UI-34: how to use the command, with the current customer languages."""
+        ...
 
     def composer(self, composer: Composer) -> dict[str, Any]:
         """The modal view (UI-21, UI-25)."""

@@ -8,6 +8,7 @@ import re
 from typing import Any, cast
 
 from slack_translator.actions.reply_to_draft import (
+    CommandInvocation,
     DialogSubmission,
     DraftAction,
     DraftClick,
@@ -107,6 +108,24 @@ def parse_translation_submission(
         metadata=metadata,
         source_text=text if isinstance(text, str) else "",
         target=None,
+    )
+
+
+def parse_command(body: dict[str, Any], correlation_id: str) -> CommandInvocation | None:
+    """A slash command payload (FLOW-09). The text is the member's reply and is never logged."""
+    user_id = _string(body.get("user_id"))
+    channel = _string(body.get("channel_id"), _CHANNEL)
+    text = body.get("text")
+    if user_id is None or channel is None or not isinstance(text, str):
+        return None
+    response_url = _string(body.get("response_url"))
+    return CommandInvocation(
+        correlation_id=correlation_id,
+        user_id=user_id,
+        team_id=_string(body.get("team_id")),
+        channel=channel,
+        text=text,
+        response_url=ResponseUrl(response_url) if response_url else None,
     )
 
 

@@ -3,6 +3,7 @@
     reply_open_payload(response_url=...)            the Reply button on a private translation
     reply_submission(metadata, text=..., target=...) the reply dialog's view_submission
     translation_submission(metadata, text=...)       the Edit translation dialog's submission
+    command_payload(text, response_url=...)          `/translate "language" "message"`
     draft_click_payload(action, draft_id, version, response_url=...)  any draft button
 
 `metadata` is the `private_metadata` the app put on the dialog: read it from the recorded
@@ -87,6 +88,28 @@ def translation_submission(metadata: str, *, text: str, user: str = MEMBER) -> d
                 }
             },
         },
+    }
+
+
+def command_payload(
+    text: str,
+    *,
+    response_url: str,
+    command: str = "/translate",
+    channel: str = CHANNEL,
+    user: str = MEMBER,
+) -> dict[str, Any]:
+    """A slash command as Slack sends it (FLOW-09)."""
+    return {
+        "command": command,
+        "text": text,
+        "team_id": HOME,
+        "user_id": user,
+        "user_name": "ana",
+        "channel_id": channel,
+        "channel_name": "support",
+        "response_url": response_url,
+        "trigger_id": "13345224609.738474920.8088930838d88f008e2",
     }
 
 

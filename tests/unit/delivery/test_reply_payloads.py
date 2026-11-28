@@ -136,3 +136,25 @@ def test_the_edit_translation_button() -> None:
         block_actions("draft_edit_translation", encode_button(DRAFT_ID, 1)), "c"
     )
     assert click is not None and click.action == "edit_translation"
+
+
+def test_a_slash_command() -> None:
+    from slack_translator.delivery.reply_payloads import parse_command
+
+    body = {
+        "command": "/translate",
+        "text": '"Korean" "hi"',
+        "user_id": "U0MEMBER",
+        "team_id": "T0HOME",
+        "channel_id": CHANNEL,
+        "response_url": "https://hooks.slack.test/commands/r",
+    }
+    invocation = parse_command(body, "c1")
+    assert invocation is not None
+    assert (invocation.user_id, invocation.channel, invocation.text) == (
+        "U0MEMBER",
+        CHANNEL,
+        '"Korean" "hi"',
+    )
+    assert parse_command({**body, "channel_id": "D0DIRECTMSG"}, "c1") is None
+    assert parse_command({**body, "text": None}, "c1") is None

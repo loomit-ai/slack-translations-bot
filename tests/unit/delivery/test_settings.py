@@ -386,3 +386,33 @@ class TestReplySettings:
     def test_draft_ttl_accepts_its_range(self) -> None:
         assert build(DRAFT_TTL="60").draft_ttl == 60
         assert build(DRAFT_TTL="7200").draft_ttl == 7200
+
+
+class TestSlashCommand:
+    def test_default_is_the_production_name(self) -> None:
+        assert build().slash_command == "/translate"
+
+    @pytest.mark.parametrize("name", ["/translate-dev", "/translate-staging", "/t_1"])
+    def test_accepts_a_command_name(self, name: str) -> None:
+        assert build(SLASH_COMMAND=name).slash_command == name
+
+    @pytest.mark.parametrize("name", ["translate", "/Translate", "/translate now", "/" + "a" * 32])
+    def test_rejects_anything_else(self, name: str) -> None:
+        assert rejected_keys(SLASH_COMMAND=name) == ["SLASH_COMMAND"]
+
+
+def test_each_manifest_registers_its_own_command_with_escaping() -> None:
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "slack"
+    commands = {}
+    for env in ("development", "staging"):
+        text = (root / f"manifest.{env}.yaml").read_text(encoding="utf-8")
+        block = text.split("  slash_commands:", 1)[1].split("\noauth_config:", 1)[0]
+        found = re.findall(r"- command: (\S+)", block)
+        assert len(found) == 1
+        assert "should_escape: true" in block
+        assert 'usage_hint: \'"language" "message"\'' in block
+        commands[env] = found[0]
+    assert commands == {"development": "/translate-dev", "staging": "/translate-staging"}

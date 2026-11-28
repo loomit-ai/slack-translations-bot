@@ -436,6 +436,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
             settings.language_seed,
             settings.read_language,
             verify_button=settings.back_translation,
+            command=settings.slash_command,
         ),
         telemetry=telemetry,
         clock=clock,
@@ -444,8 +445,8 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     if complete is not None:
         complete.after_authorization = reply_to_draft.after_authorization
         complete.after_save_failure = reply_to_draft.after_save_failure
-    reply.register(bolt, context, reply_to_draft)
-    listener_names = (*listener_names, *reply.NAMES)
+    reply.register(bolt, context, reply_to_draft, settings.slash_command)
+    listener_names = (*listener_names, *reply.NAMES, settings.slash_command)
     if tokens is not None:
         token_events.register(bolt, tokens=tokens, telemetry=telemetry)
         listener_names = (*listener_names, token_events.REVOKED, token_events.UNINSTALLED)

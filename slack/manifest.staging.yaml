@@ -13,6 +13,11 @@ features:
       type: message
       callback_id: translate_message
       description: Shows you a private translation of this message.
+  slash_commands: # 0.4: a new top-level message, previewed privately before it is sent (FLOW-09)
+    - command: /translate-staging # set SLASH_COMMAND=/translate-staging; production uses /translate
+      description: Preview a message in a customer's language before you send it.
+      usage_hint: '"language" "message"'
+      should_escape: true
 oauth_config:
   scopes:
     bot:

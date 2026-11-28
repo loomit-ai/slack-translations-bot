@@ -13,6 +13,11 @@ features:
       type: message
       callback_id: translate_message
       description: Shows you a private translation of this message.
+  slash_commands: # 0.4: a new top-level message, previewed privately before it is sent (FLOW-09)
+    - command: /translate-dev # set SLASH_COMMAND=/translate-dev; production uses /translate
+      description: Preview a message in a customer's language before you send it.
+      usage_hint: '"language" "message"'
+      should_escape: true
 oauth_config:
   redirect_urls:
     - https://localhost:8443/slack/oauth/callback # 0.3: where the member returns after authorizing
