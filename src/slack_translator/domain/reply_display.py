@@ -1,0 +1,95 @@
+"""What a member is shown while replying (Design spec: replying, UI-21 to UI-39).
+
+`actions/` asks for a card by meaning; `delivery/views` owns the wording and the Block Kit layout
+(ADR-003). Nothing here carries Slack wording.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+from slack_translator.domain.drafts import (
+    DialogMetadata,
+    Draft,
+    Entry,
+    InputProblem,
+    ReplyTarget,
+)
+from slack_translator.domain.messages import PrivateMessage
+
+Status = Literal["translating", "error", "checking", "sending"]
+Gone = Literal["sent", "cancelled", "expired"]
+Notice = Literal[
+    "token_store_unavailable",
+    "dialog_not_opened_reply",
+    "dialog_not_opened_edit",
+    "not_allowed",
+    "no_languages",
+]
+DialogProblem = Literal["stale", "gone"]
+
+
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    """UI-32: why Slack said no, kept with the preview until the next action."""
+
+    slack_error: str
+    retry_after: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Composer:
+    """UI-21 and UI-25: the reply dialog, new or for Edit original."""
+
+    metadata: DialogMetadata
+    channel: str
+    targets: Sequence[ReplyTarget]
+    selected: str | None
+    source_text: str | None = None
+    edit: bool = False
+    warn_edited: bool = False
+
+
+class DraftPresenter(Protocol):
+    def preview(
+        self,
+        draft: Draft,
+        *,
+        thread_link: str | None,
+        stale_note: bool = False,
+        rejection: Rejection | None = None,
+    ) -> PrivateMessage:
+        """The card for the draft's current state: UI-24 when `ready`, UI-23 when `failed` or
+        `check_failed`, UI-31 when `unknown`. `stale_note` adds UI-29's note; `rejection` UI-32's
+        sentence."""
+        ...
+
+    def authorize(self, draft: Draft, link: str | None) -> PrivateMessage:
+        """UI-27. Without a link only Cancel is offered."""
+        ...
+
+    def status(self, status: Status) -> PrivateMessage: ...
+
+    def sent(self, draft: Draft, link: str | None) -> PrivateMessage:
+        """UI-30."""
+        ...
+
+    def gone(self, gone: Gone, *, entry: Entry | None, in_thread: bool) -> PrivateMessage:
+        """UI-33."""
+        ...
+
+    def notice(self, notice: Notice) -> PrivateMessage: ...
+
+    def composer(self, composer: Composer) -> dict[str, Any]:
+        """The modal view (UI-21, UI-25)."""
+        ...
+
+    def input_errors(
+        self,
+        *,
+        source: InputProblem | None,
+        target_missing: bool,
+        dialog: DialogProblem | None = None,
+    ) -> Mapping[str, str]:
+        """UI-22 and UI-33's inline errors, keyed by the input block they belong to."""
+        ...

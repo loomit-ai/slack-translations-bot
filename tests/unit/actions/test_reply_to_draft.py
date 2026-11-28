@@ -1,0 +1,838 @@
+"""FLOW-04, FLOW-05, FLOW-07, FLOW-10 and 20.6 · The reply flow with in-process fakes.
+
+Made-up identifiers and text only. Slack is a recording responder; the poster is scripted and
+checks that every post matches a claim (FF-10).
+"""
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from tests.support.fake_ports import (
+    FakeClock,
+    FakeUserTokenStore,
+    RecordingTelemetry,
+    ScriptedClassifier,
+    ScriptedTranslator,
+)
+
+from slack_translator.actions.reply_to_draft import (
+    Accepted,
+    DialogSubmission,
+    DraftClick,
+    Ignored,
+    Invalid,
+    ReplyOpen,
+    ReplyPolicy,
+    ReplyToDraft,
+)
+from slack_translator.delivery.views.reply_cards import SlackDraftPresenter
+from slack_translator.domain.action_values import ActionValue
+from slack_translator.domain.detection import Detection
+from slack_translator.domain.drafts import (
+    Draft,
+    DraftButton,
+    EditMetadata,
+    NewReplyMetadata,
+    encode_metadata,
+)
+from slack_translator.domain.errors import (
+    ModelError,
+    ModelErrorCategory,
+    ResponseUrlUnusable,
+    SlackDeliveryError,
+)
+from slack_translator.domain.languages import LanguageCode, parse_language_seed
+from slack_translator.domain.messages import PrivateMessage, ResponseUrl, UserFacts
+from slack_translator.domain.posting import (
+    AuthInvalid,
+    Posted,
+    PostOutcome,
+    Rejected,
+    Unknown,
+)
+from slack_translator.domain.tokens import UserToken
+from slack_translator.infrastructure.memory_draft_store import MemoryDraftStore
+
+CHANNEL = "C0123ABCDE"
+ROOT = "1795478000.000050"
+SOURCE = "1795478400.000100"
+MEMBER = "U0MEMBER"
+OTHER = "U0OTHER"
+HOME = "T0HOME"
+DRAFT_ID = "q7Hc2mZ4T1yVb0sXw9KdLg"
+LANGUAGES = parse_language_seed("en:team,es:team,ru:customer,ko:customer,zh:customer")
+CLICK_URL = ResponseUrl("https://hooks.slack.test/actions/click")
+MEMBER_FACTS = UserFacts(HOME, False, False, False, "x3mads.com")
+
+
+@dataclass
+class Shown:
+    route: str
+    text: str
+    thread_ts: str | None = None
+    mode: str | None = None
+    blocks: Any = None
+
+
+class RecordingResponder:
+    def __init__(self) -> None:
+        self.shown: list[Shown] = []
+        self.modals: list[dict[str, Any]] = []
+        self.fail_ephemeral = False
+        self.fail_url = False
+        self.fail_modal = False
+
+    async def ephemeral(
+        self, channel: str, user: str, message: PrivateMessage, thread_ts: str | None = None
+    ) -> None:
+        if self.fail_ephemeral:
+            raise SlackDeliveryError("channel_not_found")
+        self.shown.append(Shown("ephemeral", message.text, thread_ts, None, message.blocks))
+
+    async def via_response_url(
+        self, url: ResponseUrl, message: PrivateMessage, mode: str, thread_ts: str | None = None
+    ) -> None:
+        if self.fail_url:
+            raise ResponseUrlUnusable
+        self.shown.append(Shown("url", message.text, thread_ts, mode, message.blocks))
+
+    async def open_modal(self, trigger_id: str, view: dict[str, object]) -> None:
+        if self.fail_modal:
+            raise SlackDeliveryError("expired_trigger_id")
+        self.modals.append(view)
+
+    def routes(self) -> list[tuple[str, str | None]]:
+        return [(s.route, s.mode) for s in self.shown]
+
+
+class Directory:
+    def __init__(self) -> None:
+        self.facts: dict[str, UserFacts | None] = {MEMBER: MEMBER_FACTS, OTHER: MEMBER_FACTS}
+
+    async def user_facts(self, user_id: str) -> UserFacts | None:
+        return self.facts.get(user_id)
+
+    def is_cached(self, user_id: str) -> bool:
+        return False
+
+    async def channel_members(self, channel_id: str) -> list[str]:
+        return []
+
+
+class Served:
+    def __init__(self) -> None:
+        self.served = {CHANNEL}
+
+    async def is_served(self, channel_id: str) -> bool:
+        return channel_id in self.served
+
+    def is_remembered(self, channel_id: str) -> bool:
+        return True
+
+    def note_event_from(self, channel_id: str) -> None: ...
+
+    def forget(self, channel_id: str) -> None: ...
+
+
+@dataclass
+class ScriptedPoster:
+    """FF-10: every post must be of a claimed draft, and one claim gives at most one post."""
+
+    store: MemoryDraftStore
+    outcomes: list[PostOutcome] = field(default_factory=list)
+    posts: list[Draft] = field(default_factory=list)
+
+    async def post(self, token: UserToken, claimed: Draft) -> PostOutcome:
+        assert claimed.state == "sending"
+        current = self.store.get(claimed.draft_id)
+        assert isinstance(current, Draft) and current.state == "sending"
+        assert current.version == claimed.version
+        self.posts.append(claimed)
+        return self.outcomes.pop(0) if self.outcomes else Posted("1795478999.000200")
+
+
+class Links:
+    async def permalink(self, channel: str, ts: str) -> str | None:
+        return f"https://x3m.example.test/archives/{channel}/p{ts.replace('.', '')}"
+
+
+class AuthLinks:
+    def link_for(self, user_id: str, draft_id: str) -> str:
+        return f"https://slack.com/oauth/v2/authorize?state=for-{user_id}"
+
+
+class Home:
+    team_id: str | None = HOME
+
+
+@dataclass
+class Rig:
+    action: ReplyToDraft
+    store: MemoryDraftStore
+    responder: RecordingResponder
+    poster: ScriptedPoster
+    tokens: FakeUserTokenStore
+    translator: ScriptedTranslator
+    verifier: ScriptedTranslator
+    classifier: ScriptedClassifier
+    telemetry: RecordingTelemetry
+    clock: FakeClock
+    directory: Directory
+    served: Served
+
+
+def rig(*, tokens: bool = True, verify_button: bool = True) -> Rig:
+    clock = FakeClock()
+    store = MemoryDraftStore(clock.now, 1800)
+    responder = RecordingResponder()
+    poster = ScriptedPoster(store)
+    token_store = FakeUserTokenStore()
+    if tokens:
+        token_store.tokens[MEMBER] = UserToken("xoxp-member")
+    translator = ScriptedTranslator("파란 상자는 화요일에 도착합니다.")
+    verifier = ScriptedTranslator("The blue box arrives on Tuesday.")
+    classifier = ScriptedClassifier(Detection(LanguageCode("en"), 0.95))
+    telemetry = RecordingTelemetry()
+    directory = Directory()
+    served = Served()
+    ids = iter([DRAFT_ID, "B" * 22, "C" * 22])
+    action = ReplyToDraft(
+        policy=ReplyPolicy(
+            allowlist=(CHANNEL,),
+            languages=LANGUAGES,
+            read_language=LanguageCode("en"),
+            member_email_domains=frozenset({"x3mads.com"}),
+            translator_timeout=5,
+            min_confidence=0.7,
+            classifier_timeout=1,
+        ),
+        home=Home(),
+        directory=directory,
+        served=served,
+        responder=responder,
+        store=store,
+        tokens=token_store,
+        poster=poster,
+        permalinks=Links(),
+        classifier=classifier,
+        reply_translator=translator,
+        verify_translator=verifier,
+        presenter=SlackDraftPresenter(LANGUAGES, "en", verify_button=verify_button),
+        telemetry=telemetry,
+        clock=clock,
+        links=AuthLinks(),
+        new_id=lambda: next(ids),
+        uniform=lambda low, high: low,
+    )
+    return Rig(
+        action, store, responder, poster, token_store, translator, verifier, classifier,
+        telemetry, clock, directory, served,
+    )  # fmt: skip
+
+
+def submission(
+    *,
+    in_thread: bool = True,
+    text: str = "The blue box arrives on Tuesday.",
+    target: str | None = "ko",
+    user: str = MEMBER,
+    metadata: str | None = None,
+) -> DialogSubmission:
+    if metadata is None:
+        metadata = encode_metadata(
+            NewReplyMetadata(CHANNEL, ROOT if in_thread else SOURCE, SOURCE, in_thread)
+        )
+    return DialogSubmission("c1", user, HOME, metadata, text, target)
+
+
+def click(
+    action: str,
+    version: int = 1,
+    *,
+    user: str = MEMBER,
+    draft_id: str = DRAFT_ID,
+    card_thread_ts: str | None = None,
+) -> DraftClick:
+    return DraftClick(
+        correlation_id="c2",
+        action=action,  # type: ignore[arg-type]
+        user_id=user,
+        team_id=HOME,
+        button=DraftButton(draft_id, version),
+        response_url=CLICK_URL,
+        trigger_id="trigger-1",
+        channel=CHANNEL,
+        card_thread_ts=card_thread_ts,
+    )
+
+
+async def previewed(r: Rig, *, in_thread: bool = True) -> Draft:
+    result = await r.action.submit(submission(in_thread=in_thread))
+    assert isinstance(result, Accepted)
+    await r.action.prepare(result.draft_id, result.version, first=result.first)
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft)
+    return current
+
+
+def last_card(r: Rig) -> Shown:
+    """The last card shown, not counting removals."""
+    return [s for s in r.responder.shown if s.mode != "delete"][-1]
+
+
+# --- FLOW-04 -------------------------------------------------------------------------------
+
+
+async def test_reply_opens_the_dialog_with_the_answered_language_preselected() -> None:
+    r = rig()
+    value = ActionValue(CHANNEL, SOURCE, ROOT, LanguageCode("zh"), "Hant")
+
+    await r.action.open_reply(ReplyOpen("c0", MEMBER, HOME, "trigger-0", CLICK_URL, value))
+
+    (view,) = r.responder.modals
+    assert view["callback_id"] == "reply_modal"
+    metadata = json.loads(view["private_metadata"])
+    assert (metadata["c"], metadata["tr"], metadata["ts"], metadata["pt"]) == (
+        CHANNEL,
+        ROOT,
+        SOURCE,
+        True,
+    )
+    select = view["blocks"][-1]["element"]
+    assert select["initial_option"]["value"] == "zh-Hant"
+    assert [o["value"] for o in select["options"]] == ["ru", "ko", "zh-Hant"]
+
+
+async def test_an_outsider_gets_no_dialog_and_is_counted() -> None:
+    r = rig()
+    r.directory.facts[MEMBER] = UserFacts(HOME, False, False, False, "gmail.com")
+    value = ActionValue(CHANNEL, SOURCE)
+
+    await r.action.open_reply(ReplyOpen("c0", MEMBER, HOME, "t", CLICK_URL, value))
+
+    assert r.responder.modals == [] and r.responder.shown == []
+    assert r.telemetry.named("request_refused")[0].fields["reason"] == "email_domain"
+
+
+async def test_a_dialog_slack_refuses_gets_the_private_notice_in_the_thread() -> None:
+    r = rig()
+    r.responder.fail_modal = True
+
+    await r.action.open_reply(
+        ReplyOpen("c0", MEMBER, HOME, "t", CLICK_URL, ActionValue(CHANNEL, SOURCE, ROOT))
+    )
+
+    assert r.responder.shown[0].text == "The dialog couldn’t open. Choose Reply again."
+    assert r.responder.shown[0].thread_ts == ROOT
+
+
+async def test_the_first_preview_is_private_in_the_thread_and_shows_exactly_what_is_sent() -> None:
+    r = rig()
+
+    current = await previewed(r)
+
+    assert current.state == "ready" and current.source_language == "en"
+    (shown,) = r.responder.shown
+    assert (shown.route, shown.thread_ts) == ("ephemeral", ROOT)
+    assert "Message to send · Korean\n파란 상자는 화요일에 도착합니다." in shown.text
+    assert "Send · Verify translation · Edit original · Cancel" in shown.text
+    assert r.translator.calls[0].target_language == "ko"
+    assert r.translator.calls[0].source_language_hint == "en"
+    assert r.verifier.calls == []
+    assert r.telemetry.named("reply_previewed")[0].fields["outcome"] == "ready"
+
+
+async def test_outside_a_thread_the_first_preview_has_no_thread() -> None:
+    r = rig()
+    await previewed(r, in_thread=False)
+    assert r.responder.shown[0].thread_ts is None
+
+
+async def test_an_unsure_language_is_no_hint() -> None:
+    r = rig()
+    r.classifier.result = Detection(LanguageCode("en"), 0.4)
+    current = await previewed(r)
+    assert current.source_language is None
+    assert r.translator.calls[0].source_language_hint is None
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "errors"),
+    [
+        ("  ", "ko", {"reply_source": "Enter your reply."}),
+        ("x" * 3001, "ko", {"reply_source": "Shorten your reply to 3,000 characters or fewer."}),
+        ("Hi", None, {"reply_target": "Choose a language for your reply."}),
+        ("Hi", "en", {"reply_target": "Choose a language for your reply."}),
+    ],
+)
+async def test_invalid_input_stays_in_the_dialog(
+    text: str, target: str | None, errors: dict[str, str]
+) -> None:
+    r = rig()
+    assert await r.action.submit(submission(text=text, target=target)) == Invalid(errors)
+    assert r.store.open_count() == 0
+
+
+async def test_tampered_metadata_or_an_outsider_closes_the_dialog_silently() -> None:
+    r = rig()
+    assert await r.action.submit(submission(metadata='{"v":1,"c":"X"}')) == Ignored()
+    r.directory.facts[MEMBER] = None
+    assert await r.action.submit(submission()) == Ignored()
+    assert r.store.open_count() == 0
+
+
+async def test_a_reply_into_an_unserved_channel_is_refused() -> None:
+    r = rig()
+    r.served.served.clear()
+    assert await r.action.submit(submission()) == Ignored()
+
+
+async def test_a_mention_the_model_adds_is_plain_in_preview_and_post() -> None:
+    r = rig()
+    r.translator.script = ["<!channel> 파란 상자"]
+
+    await previewed(r)
+    await r.action.click(click("send"))
+
+    assert "<!channel>" not in r.responder.shown[0].text
+    assert r.poster.posts[0].translated_text == "&lt;!channel&gt; 파란 상자"
+
+
+async def test_a_failed_translation_keeps_the_members_words_and_offers_retry() -> None:
+    r = rig()
+    r.translator.script = [ModelError(ModelErrorCategory.TIMEOUT, "translate")]
+
+    current = await previewed(r)
+
+    assert current.state == "failed"
+    assert len(r.translator.calls) == 2
+    text = r.responder.shown[0].text
+    assert text.startswith("We couldn’t translate your reply.")
+    assert "The blue box arrives on Tuesday." in text
+    assert "Retry translation · Edit original · Cancel" in text
+
+
+async def test_a_translation_over_12000_characters_is_a_failure() -> None:
+    r = rig()
+    r.translator.script = ["가" * 12_001]
+    current = await previewed(r)
+    assert current.state == "failed" and current.failure == "too_long"
+    assert "The translation is too long." in r.responder.shown[0].text
+
+
+async def test_retry_in_a_thread_removes_the_card_and_posts_the_result_new() -> None:
+    r = rig()
+    r.translator.script = [
+        ModelError(ModelErrorCategory.REJECTED, "translate"),
+        "파란 상자",
+    ]
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("retry"))
+
+    assert r.responder.routes() == [("url", "delete"), ("ephemeral", None)]
+    assert r.responder.shown[1].thread_ts == ROOT
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and (current.state, current.version) == ("ready", 2)
+
+
+async def test_retry_outside_a_thread_shows_the_status_then_replaces_with_the_result() -> None:
+    r = rig()
+    r.translator.script = [ModelError(ModelErrorCategory.REJECTED, "translate"), "x"]
+    await previewed(r, in_thread=False)
+    r.responder.shown.clear()
+
+    await r.action.click(click("retry"))
+
+    assert r.responder.routes() == [("url", "replace"), ("url", "replace")]
+    assert r.responder.shown[0].text == "Translating your reply…"
+
+
+async def test_edit_original_reopens_the_dialog_and_a_new_version_is_previewed() -> None:
+    r = rig()
+    await previewed(r)
+
+    await r.action.click(click("edit_source"))
+    (view,) = r.responder.modals
+    assert view["title"]["text"] == "Edit original"
+    assert json.loads(view["private_metadata"]) == {"v": 1, "d": DRAFT_ID, "n": 1}
+
+    edit = encode_metadata(EditMetadata(DRAFT_ID, 1))
+    result = await r.action.submit(submission(metadata=edit, text="New words", target="ru"))
+    assert result == Accepted(DRAFT_ID, 2, first=False)
+    await r.action.prepare(DRAFT_ID, 2, first=False)
+
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft)
+    assert (current.version, current.target, current.source_text) == (2, "ru", "New words")
+    assert "Message to send · Russian" in last_card(r).text
+
+
+async def test_an_edit_of_an_older_version_is_an_inline_error() -> None:
+    r = rig()
+    await previewed(r)
+    edit = encode_metadata(EditMetadata(DRAFT_ID, 1))
+    await r.action.submit(submission(metadata=edit, text="One"))
+
+    assert await r.action.submit(submission(metadata=edit, text="Two")) == Invalid(
+        {"reply_source": "This draft changed. Close this dialog and review the latest version."}
+    )
+
+
+async def test_an_edit_by_someone_else_is_ignored_and_counted() -> None:
+    r = rig()
+    await previewed(r)
+    edit = encode_metadata(EditMetadata(DRAFT_ID, 1))
+    assert await r.action.submit(submission(metadata=edit, user=OTHER)) == Ignored()
+    assert r.telemetry.named("request_refused")[-1].fields["reason"] == "not_owner"
+
+
+# --- FLOW-07 -------------------------------------------------------------------------------
+
+
+async def test_send_in_a_thread_posts_once_and_confirms_privately() -> None:
+    r = rig()
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    (post,) = r.poster.posts
+    assert (post.channel, post.thread_ts, post.translated_text) == (
+        CHANNEL,
+        ROOT,
+        "파란 상자는 화요일에 도착합니다.",
+    )
+    assert r.responder.routes() == [("url", "delete"), ("ephemeral", None)]
+    assert r.responder.shown[1].text.startswith("Sent\nPosted as <@U0MEMBER> in the thread")
+    assert r.store.get(DRAFT_ID) == "sent"
+    sent = r.telemetry.named("reply_send")[0].fields
+    assert (sent["outcome"], sent["user_id"], sent["verification"]) == ("posted", MEMBER, "none")
+
+
+async def test_send_outside_a_thread_shows_sending_then_sent_in_place() -> None:
+    r = rig()
+    await previewed(r, in_thread=False)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    assert r.responder.routes() == [("url", "replace"), ("url", "replace")]
+    assert r.responder.shown[0].text == "Sending…"
+
+
+async def test_a_second_click_after_sending_posts_nothing() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.click(click("send"))
+    r.responder.shown.clear()
+
+    await r.action.click(click("send", card_thread_ts=ROOT))
+
+    assert len(r.poster.posts) == 1
+    assert r.responder.shown[0].text == "This reply has already been sent."
+
+
+async def test_an_old_button_shows_the_current_preview_and_posts_nothing() -> None:
+    r = rig()
+    await previewed(r)
+    r.store.begin_change(DRAFT_ID, MEMBER, 1)
+    r.store.complete(DRAFT_ID, 2, state="ready", translated_text="새 번역", edited=False)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send", version=1))
+
+    assert r.poster.posts == []
+    assert "This reply has changed. Review the latest version before sending." in (
+        r.responder.shown[0].text
+    )
+    assert r.telemetry.named("reply_send")[0].fields["outcome"] == "stale"
+
+
+async def test_someone_elses_click_gets_nothing_and_is_counted() -> None:
+    r = rig()
+    await previewed(r)
+    r.responder.shown.clear()
+
+    for action in ("send", "cancel", "verify", "edit_source", "retry"):
+        await r.action.click(click(action, user=OTHER))
+
+    assert r.responder.shown == [] and r.responder.modals == [] and r.poster.posts == []
+    assert {e.fields["reason"] for e in r.telemetry.named("request_refused")} == {"not_owner"}
+
+
+async def test_no_stored_token_offers_authorization_and_keeps_the_draft() -> None:
+    r = rig(tokens=False)
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    assert r.poster.posts == []
+    assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
+    text = r.responder.shown[0].text
+    assert text.startswith("*Authorize posting as <@U0MEMBER>*")
+    button = r.responder.shown[0].blocks[-1]["elements"][0]
+    assert button["url"].startswith("https://slack.com/oauth/v2/authorize")
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and current.state == "ready"
+
+
+async def test_after_authorization_the_preview_comes_back_and_nothing_is_posted() -> None:
+    r = rig(tokens=False)
+    await previewed(r)
+    await r.action.click(click("send"))
+    r.responder.shown.clear()
+
+    assert await r.action.after_authorization(DRAFT_ID) is True
+
+    assert r.poster.posts == []
+    assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
+    assert r.responder.shown[0].text.startswith("Review your reply")
+
+
+async def test_after_authorization_of_a_gone_draft_shows_nothing() -> None:
+    r = rig()
+    assert await r.action.after_authorization(DRAFT_ID) is False
+    assert r.responder.shown == []
+
+
+async def test_a_token_store_that_is_down_is_a_private_error_and_the_draft_stays() -> None:
+    r = rig()
+    r.tokens.fail_get = True
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    assert r.poster.posts == []
+    assert "Your reply wasn’t sent." in r.responder.shown[0].text
+    assert r.telemetry.named("reply_send")[0].fields["outcome"] == "store_error"
+
+
+async def test_no_token_store_at_all_is_the_same_private_error() -> None:
+    r = rig()
+    r.action._tokens = None  # type: ignore[assignment]  # TOKENS_URI unset
+    await previewed(r)
+    await r.action.click(click("send"))
+    assert r.poster.posts == []
+    assert r.telemetry.named("reply_send")[0].fields["outcome"] == "store_error"
+
+
+async def test_a_rejected_post_returns_to_review_with_the_reason() -> None:
+    r = rig()
+    r.poster.outcomes = [Rejected("not_in_channel")]
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and current.state == "ready"
+    assert "you’re no longer in this channel" in last_card(r).text
+    assert r.telemetry.named("reply_send")[0].fields["slack_error"] == "not_in_channel"
+
+
+async def test_a_rate_limit_names_the_wait() -> None:
+    r = rig()
+    r.poster.outcomes = [Rejected("ratelimited", 7)]
+    await previewed(r)
+    await r.action.click(click("send"))
+    assert "Slack is busy. Wait 7 seconds" in last_card(r).text
+
+
+async def test_a_refused_token_is_deleted_and_authorization_offered_again() -> None:
+    r = rig()
+    r.poster.outcomes = [AuthInvalid("token_revoked")]
+    await previewed(r)
+
+    await r.action.click(click("send"))
+
+    assert MEMBER not in r.tokens.tokens
+    changed = r.telemetry.named("token_changed")[0].fields
+    assert changed == {"outcome": "deleted", "reason": "refused_on_send", "user_id": MEMBER}
+    assert last_card(r).text.startswith("*Authorize posting as")
+
+
+async def test_an_unclear_outcome_is_never_retried_and_send_again_needs_the_member() -> None:
+    r = rig()
+    r.poster.outcomes = [Unknown()]
+    await previewed(r)
+
+    await r.action.click(click("send"))
+
+    assert len(r.poster.posts) == 1
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and current.state == "unknown"
+    card = last_card(r)
+    assert card.text.startswith("It may have been sent, check the thread.")
+    again = card.blocks[-1]["elements"][0]
+    assert again["action_id"] == "draft_send_again"
+    assert again["confirm"]["title"]["text"] == "Send again?"
+
+    await r.action.click(click("send"))
+    assert len(r.poster.posts) == 1
+
+    await r.action.click(click("send_again"))
+    assert len(r.poster.posts) == 2
+    assert r.store.get(DRAFT_ID) == "sent"
+
+
+async def test_cancel_removes_the_preview_and_a_later_click_says_so() -> None:
+    r = rig()
+    await previewed(r, in_thread=False)
+    r.responder.shown.clear()
+
+    await r.action.click(click("cancel"))
+    await r.action.click(click("send"))
+
+    assert r.responder.routes() == [("url", "delete"), ("url", "replace")]
+    assert r.responder.shown[1].text == "This draft was cancelled."
+    assert r.poster.posts == []
+
+
+async def test_a_click_after_a_restart_says_the_draft_expired() -> None:
+    r = rig()
+    await r.action.click(click("send", card_thread_ts=ROOT))
+    assert r.responder.shown[0].text.startswith("This draft has expired.")
+    assert r.responder.shown[0].thread_ts == ROOT
+
+
+async def test_a_channel_the_bot_left_gets_the_unavailable_notice() -> None:
+    r = rig()
+    await previewed(r)
+    r.served.served.clear()
+    await r.action.click(click("send"))
+    assert r.poster.posts == []
+    assert last_card(r).text == "loomit Translator is unavailable in this channel."
+
+
+# --- FLOW-10 -------------------------------------------------------------------------------
+
+
+async def test_verify_makes_one_call_into_the_members_language_and_send_still_works() -> None:
+    r = rig()
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("verify"))
+
+    (call,) = r.verifier.calls
+    assert (call.text, call.target_language, call.source_language_hint) == (
+        "파란 상자는 화요일에 도착합니다.",
+        "en",
+        "ko",
+    )
+    assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
+    shown = r.responder.shown[0].text
+    assert "Back-translation · English\nThe blue box arrives on Tuesday." in shown
+    assert "Send · Verify translation" in shown
+    assert r.telemetry.named("reply_verified")[0].fields["outcome"] == "shown"
+
+    await r.action.click(click("send"))
+    assert r.telemetry.named("reply_send")[0].fields["verification"] == "fresh"
+
+
+async def test_verify_outside_a_thread_shows_checking_on_the_card_with_send() -> None:
+    r = rig()
+    await previewed(r, in_thread=False)
+    r.responder.shown.clear()
+
+    await r.action.click(click("verify"))
+
+    assert r.responder.routes() == [("url", "replace"), ("url", "replace")]
+    assert "Checking the meaning of your translation…" in r.responder.shown[0].text
+    assert "Send ·" in r.responder.shown[0].text
+
+
+async def test_a_failed_verification_is_not_retried_and_send_carries_a_warning() -> None:
+    r = rig()
+    r.verifier.script = [ModelError(ModelErrorCategory.TIMEOUT, "translate")]
+    await previewed(r)
+
+    await r.action.click(click("verify"))
+
+    assert len(r.verifier.calls) == 1
+    card = last_card(r)
+    assert "We couldn’t verify this translation." in card.text
+    send = card.blocks[-1]["elements"][0]
+    assert send["confirm"]["text"]["text"] == (
+        "We couldn’t verify this translation. Send it as shown?"
+    )
+
+
+async def test_a_verification_that_ends_after_send_is_dropped() -> None:
+    r = rig()
+    await previewed(r)
+
+    async def send_meanwhile() -> None:
+        r.verifier.on_call = None
+        await r.action.click(click("send"))
+
+    r.verifier.on_call = send_meanwhile
+    await r.action.click(click("verify"))
+
+    assert r.telemetry.named("reply_verified")[0].fields["outcome"] == "dropped"
+    assert len(r.poster.posts) == 1
+
+
+async def test_verify_from_an_older_version_makes_no_call() -> None:
+    r = rig()
+    await previewed(r)
+    r.store.begin_change(DRAFT_ID, MEMBER, 1)
+    r.store.complete(DRAFT_ID, 2, state="ready", translated_text="새", edited=False)
+    await r.action.click(click("verify", version=1))
+    assert r.verifier.calls == []
+
+
+async def test_the_verify_button_is_hidden_when_back_translation_is_off() -> None:
+    r = rig(verify_button=False)
+    await previewed(r)
+    assert "Verify translation" not in r.responder.shown[0].text
+    assert "Send · Edit original · Cancel" in r.responder.shown[0].text
+
+
+async def test_an_edit_makes_an_earlier_verification_stale() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.click(click("verify"))
+    edit = encode_metadata(EditMetadata(DRAFT_ID, 1))
+    await r.action.submit(submission(metadata=edit, text="New words"))
+    await r.action.prepare(DRAFT_ID, 2, first=False)
+
+    assert len(r.verifier.calls) == 1
+    card = last_card(r)
+    assert "The text has changed since the last check." in card.text
+    assert "The blue box arrives on Tuesday." not in card.text.split("Your original")[1]
+    send = card.blocks[-1]["elements"][0]
+    assert "Send this version?" in send["confirm"]["text"]["text"]
+
+
+# --- 20.6 fallbacks ------------------------------------------------------------------------
+
+
+async def test_in_a_thread_a_failed_ephemeral_falls_back_to_the_address_as_new() -> None:
+    r = rig()
+    await previewed(r)
+    r.responder.shown.clear()
+    r.responder.fail_ephemeral = True
+
+    await r.action.click(click("send"))
+
+    assert r.responder.routes() == [("url", "delete"), ("url", "new")]
+    assert r.responder.shown[1].thread_ts == ROOT
+
+
+async def test_outside_a_thread_a_spent_address_falls_back_to_ephemeral() -> None:
+    r = rig()
+    await previewed(r, in_thread=False)
+    r.responder.shown.clear()
+    r.responder.fail_url = True
+
+    await r.action.click(click("send"))
+
+    assert r.responder.routes() == [("ephemeral", None)]
+    assert r.responder.shown[0].text.startswith("Sent")

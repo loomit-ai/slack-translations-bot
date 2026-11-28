@@ -45,3 +45,24 @@ def test_private_output_passes(tmp_path: Path) -> None:
 
 def test_the_real_source_tree_passes() -> None:
     assert run_guard(SCRIPT.parents[1] / "src").returncode == 0
+
+
+def test_a_slack_error_code_that_contains_the_words_is_not_a_public_write(tmp_path: Path) -> None:
+    (tmp_path / "good.py").write_text('REASONS = {"not_in_channel": "You left the channel."}\n')
+    assert run_guard(tmp_path).returncode == 0
+
+
+def test_only_the_member_poster_may_post_as_the_member(tmp_path: Path) -> None:
+    home = tmp_path / "slack_translator" / "infrastructure"
+    home.mkdir(parents=True)
+    (home / "user_reply_poster.py").write_text("await client.chat_postMessage(token=t)\n")
+    assert run_guard(tmp_path).returncode == 0
+
+    (home / "user_reply_poster.py").write_text("await client.chat_update(token=t)\n")
+    assert run_guard(tmp_path).returncode == 1
+
+    (home / "elsewhere.py").write_text("await client.chat_postMessage(token=t)\n")
+    (home / "user_reply_poster.py").write_text("")
+    result = run_guard(tmp_path)
+    assert result.returncode == 1
+    assert "elsewhere.py:1" in result.stderr
