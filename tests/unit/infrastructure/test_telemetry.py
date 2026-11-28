@@ -23,7 +23,7 @@ ALLOWED_FIELDS = {
     "attempt", "latency_ms", "input_chars", "prompt_tokens", "completion_tokens", "outcome",
     "error_category", "http_status", "slack_method", "slack_error", "drop_reason", "provider_error",
     "recipient_count", "exception_type", "refusal_reason", "logger", "channel_count", "author_kind",
-    "step",
+    "step", "token_reason",
 }  # fmt: skip
 
 # MET-01 to MET-09: the metric families the exposition must carry.
@@ -40,6 +40,8 @@ METRIC_FAMILIES = {
     "translator_requests_refused_total",
     "translator_ack_seconds_count",
     "translator_channel_changes_total",
+    "translator_token_store_total",
+    "translator_tokens_stored",
 }
 
 MOMENT = datetime(2026, 11, 24, 3, 4, 5, 678000, tzinfo=UTC)
@@ -152,6 +154,14 @@ EVERY_METHOD: list[Callable[[LogTelemetry], None]] = [
     lambda t: t.slack_call(method="views.open", outcome="ok"),
     lambda t: t.ack_observed(kind="shortcut", seconds=0.12),
     lambda t: t.internal_error(exception_type="KeyError", correlation_id="c1"),
+    lambda t: t.token_store_call(operation="read", outcome="ok"),
+    lambda t: t.token_store_call(operation="write", outcome="conflict"),
+    lambda t: t.token_store_call(
+        operation="write", outcome="error", error_category="conflict_twice"
+    ),
+    lambda t: t.tokens_stored(count=3),
+    lambda t: t.token_changed(outcome="stored", reason="authorized", user_id="U0123ABCDE"),
+    lambda t: t.token_changed(outcome="deleted", reason="refused_on_send", user_id="U0123ABCDE"),
 ]  # fmt: skip
 
 
@@ -753,3 +763,59 @@ class TestTrace:
         r = rig("DEBUG")
         r.telemetry.trace("received", correlation_id="c1", channel_id="has a space and text")
         assert "channel_id" not in r.events[0]
+
+
+class TestTokenEvents:
+    def test_a_failed_token_store_call_is_a_warning_with_its_category_only(self) -> None:
+        r = rig()
+
+        r.telemetry.token_store_call(
+            operation="write", outcome="error", error_category="storage_failed"
+        )
+        r.telemetry.token_store_call(operation="read", outcome="ok")
+        r.telemetry.token_store_call(operation="write", outcome="conflict")
+
+        [event] = r.events
+        assert (event["event"], event["level"]) == ("token_store.failed", "WARNING")
+        assert (event["operation"], event["error_category"]) == ("write", "storage_failed")
+        assert r.count("translator_token_store_total", operation="write", outcome="error") == 1
+        assert r.count("translator_token_store_total", operation="read", outcome="ok") == 1
+        assert r.count("translator_token_store_total", operation="write", outcome="conflict") == 1
+
+    def test_a_bad_error_category_is_dropped_not_logged(self) -> None:
+        r = rig()
+
+        r.telemetry.token_store_call(
+            operation="read", outcome="error", error_category="xoxp-secret text with spaces"
+        )
+
+        assert "error_category" not in r.events[0]
+        assert "xoxp" not in "".join(r.lines)
+
+    def test_the_stored_gauge_follows_the_count_and_never_goes_below_zero(self) -> None:
+        r = rig()
+
+        r.telemetry.tokens_stored(count=4)
+        assert r.count("translator_tokens_stored") == 4
+        r.telemetry.tokens_stored(count=-1)
+        assert r.count("translator_tokens_stored") == 0
+
+    def test_a_token_change_names_the_member_and_the_reason_but_nothing_else(self) -> None:
+        r = rig()
+
+        r.telemetry.token_changed(outcome="stored", reason="authorized", user_id="U0123ABCDE")
+
+        [event] = r.events
+        assert event["event"] == "token.changed" and event["level"] == "INFO"
+        assert (event["outcome"], event["token_reason"], event["user_id"]) == (
+            "stored", "authorized", "U0123ABCDE",
+        )  # fmt: skip
+
+    def test_a_malformed_member_or_reason_is_dropped(self) -> None:
+        r = rig()
+
+        reason: Any = "because I said so"
+        r.telemetry.token_changed(outcome="deleted", reason=reason, user_id="not an id")
+
+        [event] = r.events
+        assert "token_reason" not in event and "user_id" not in event

@@ -257,8 +257,8 @@ class TestMemberEmailDomains:
         assert rejected_keys(MEMBER_EMAIL_DOMAINS=raw) == ["MEMBER_EMAIL_DOMAINS"]
 
 
-def test_reserved_and_unknown_keys_are_ignored() -> None:
-    settings = build(TOKENS_URI="s3://bucket/tokens.json", SOMETHING_ELSE="x")
+def test_unknown_keys_are_ignored() -> None:
+    settings = build(SOMETHING_ELSE="x")
     assert settings.port == 8000
 
 
@@ -271,3 +271,45 @@ def test_secret_values_never_appear_in_an_error_or_in_the_settings_text() -> Non
     for value in SECRETS.values():
         assert value not in f"{ok!r} {ok}"
         assert value not in ok.model_dump_json()
+
+
+class TestTokensUri:
+    def test_it_is_optional_and_unset_means_no_token_store(self) -> None:
+        settings = build()
+        assert settings.tokens_uri is None and settings.kms_key_id is None
+
+    @pytest.mark.parametrize(
+        "uri", ["file:///var/tmp/slack-tokens.json", "file:///home/dev/.local/tokens.json"]
+    )
+    def test_a_file_address_is_accepted_in_development(self, uri: str) -> None:
+        assert build(TOKENS_URI=uri).tokens_uri == uri
+
+    def test_an_s3_address_needs_a_kms_key(self) -> None:
+        settings = build(TOKENS_URI="s3://x3m-tokens/slack/tokens.json", KMS_KEY_ID="alias/tokens")
+        assert settings.kms_key_id == "alias/tokens"
+        assert rejected_keys(TOKENS_URI="s3://x3m-tokens/slack/tokens.json") == ["SETTINGS"]
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_a_file_address_is_refused_outside_development(self, env: str) -> None:
+        overrides = {"APP_ENV": env, "TOKENS_URI": "file:///var/tmp/tokens.json"}
+        assert rejected_keys(**overrides) == ["TOKENS_URI"]
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "https://example.test/tokens.json",
+            "s3://",
+            "s3://bucket",
+            "s3://bucket/",
+            "s3://bucket/key?versionId=1",
+            "file://host/etc/tokens.json",
+            "file://relative/tokens.json",
+            "file:///var/tmp/",
+            "/var/tmp/tokens.json",
+        ],
+    )
+    def test_anything_else_is_rejected(self, uri: str) -> None:
+        assert rejected_keys(TOKENS_URI=uri, KMS_KEY_ID="alias/tokens") == ["TOKENS_URI"]
+
+    def test_a_blank_kms_key_counts_as_unset(self) -> None:
+        assert build(KMS_KEY_ID="").kms_key_id is None

@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from slack_translator.domain.detection import Detection
-from slack_translator.domain.errors import ModelCallRecord
+from slack_translator.domain.errors import ModelCallRecord, TokenStoreUnavailable
 from slack_translator.domain.languages import LanguageCandidate, LanguageCode
+from slack_translator.domain.tokens import UserToken
 
 
 class FakeClock:
@@ -155,6 +156,15 @@ class RecordingTelemetry:
     def internal_error(self, **fields: Any) -> None:
         self._record("internal_error", **fields)
 
+    def token_store_call(self, **fields: Any) -> None:
+        self._record("token_store_call", **fields)
+
+    def tokens_stored(self, **fields: Any) -> None:
+        self._record("tokens_stored", **fields)
+
+    def token_changed(self, **fields: Any) -> None:
+        self._record("token_changed", **fields)
+
 
 class FakeDirectory:
     """MemberDirectory for the offer step. Lookups can fail or wait, and are counted."""
@@ -226,3 +236,38 @@ class FakeResponder:
 
     async def open_modal(self, *args: Any, **kwargs: Any) -> None:
         raise AssertionError("offers never open a modal")
+
+
+class FakeUserTokenStore:
+    """IF-07 for action tests: in memory, with failures a test can switch on (TS-10)."""
+
+    def __init__(self) -> None:
+        self.tokens: dict[str, UserToken] = {}
+        self.fail_get = False
+        self.fail_put = False
+        self.fail_delete = False
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def get(self, user_id: str) -> UserToken | None:
+        self.calls.append(("get", user_id))
+        if self.fail_get:
+            raise TokenStoreUnavailable("read")
+        return self.tokens.get(user_id)
+
+    async def put(self, user_id: str, token: UserToken) -> None:
+        self.calls.append(("put", user_id))
+        if self.fail_put:
+            raise TokenStoreUnavailable("write")
+        self.tokens[user_id] = token
+
+    async def delete(self, user_id: str) -> None:
+        self.calls.append(("delete", user_id))
+        if self.fail_delete:
+            raise TokenStoreUnavailable("write")
+        self.tokens.pop(user_id, None)
+
+    async def delete_all(self) -> None:
+        self.calls.append(("delete_all", None))
+        if self.fail_delete:
+            raise TokenStoreUnavailable("write")
+        self.tokens.clear()

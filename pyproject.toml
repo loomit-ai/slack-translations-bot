@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.10,<4",
+    "boto3>=1.35,<2",
     "httpx>=0.27,<1",
     "lingua-language-detector>=2.2,<3",
     "prometheus-client>=0.21,<1",
@@ -106,4 +107,20 @@ source_modules = [
     "slack_translator.delivery",
 ]
 forbidden_modules = ["httpx"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "FF-01 boto3 only in infrastructure.token_storage"
+type = "forbidden"
+source_modules = [
+    "slack_translator.domain",
+    "slack_translator.actions",
+    "slack_translator.delivery",
+    "slack_translator.infrastructure.token_store",
+    "slack_translator.infrastructure.telemetry",
+    "slack_translator.infrastructure.slack_gateway",
+    "slack_translator.infrastructure.openai_translator",
+    "slack_translator.infrastructure.lingua_classifier",
+]
+forbidden_modules = ["boto3", "botocore"]
 allow_indirect_imports = true

@@ -20,6 +20,7 @@ from slack_translator.domain.messages import (
     SourceMessage,
     UserFacts,
 )
+from slack_translator.domain.tokens import UserToken
 
 Entry = Literal["shortcut", "offer", "retry"]
 AckKind = Literal["shortcut", "action"]
@@ -296,3 +297,40 @@ class Telemetry(Protocol):
     def ack_observed(self, *, kind: AckKind, seconds: float) -> None: ...
 
     def internal_error(self, *, exception_type: str, correlation_id: str | None) -> None: ...
+
+    def token_store_call(
+        self,
+        *,
+        operation: Literal["read", "write"],
+        outcome: Literal["ok", "conflict", "error"],
+        error_category: str | None = None,
+    ) -> None:
+        """MET-14, and the `token_store.failed` line when the outcome is `error`."""
+        ...
+
+    def tokens_stored(self, *, count: int) -> None:
+        """MET-15 gauge: how many members have a stored token."""
+        ...
+
+    def token_changed(
+        self,
+        *,
+        outcome: Literal["stored", "deleted"],
+        reason: Literal["authorized", "revoked", "uninstalled", "refused_on_send", "not_member"],
+        user_id: str,
+    ) -> None:
+        """The `token.changed` line. The caller says why; the store does not know."""
+        ...
+
+
+class UserTokenStore(Protocol):
+    """IF-07. `get` and `put` raise `TokenStoreUnavailable`; so do `delete` and `delete_all`,
+    because a token that could not be removed must not look removed."""
+
+    async def get(self, user_id: str) -> UserToken | None: ...
+
+    async def put(self, user_id: str, token: UserToken) -> None: ...
+
+    async def delete(self, user_id: str) -> None: ...
+
+    async def delete_all(self) -> None: ...

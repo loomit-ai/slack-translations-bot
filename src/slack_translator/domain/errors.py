@@ -107,6 +107,17 @@ class ModelCallRecord:
     provider_error: ProviderError | None = None  # failed translate calls that got an answer
 
 
+class TokenStoreUnavailable(Exception):
+    """The tokens object could not be read or written (ERR-14).
+
+    The message is a fixed sentence: it never carries a token, a user ID or a storage answer.
+    """
+
+    def __init__(self, operation: Literal["read", "write"]) -> None:
+        super().__init__("the token store is unavailable")
+        self.operation = operation
+
+
 class ResponseUrlUnusable(Exception):
     """A Slack response URL cannot be used: its uses or lifetime ran out, or Slack refused it.
 

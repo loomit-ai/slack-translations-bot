@@ -42,6 +42,7 @@ from slack_translator.domain.ports import (
     ServedChannels,
     Telemetry,
     Translator,
+    UserTokenStore,
 )
 from slack_translator.infrastructure.dedupe import DuplicateGuard
 from slack_translator.infrastructure.slack_gateway import SlackGateway
@@ -63,6 +64,7 @@ class Overrides:
     clock: Clock | None = None
     log_guard: Callable[[], None] | None = None
     slack_api_base_url: str = SLACK_API
+    tokens: UserTokenStore | None = None
 
 
 class MissingScope(RuntimeError):
@@ -72,6 +74,11 @@ class MissingScope(RuntimeError):
 @runtime_checkable
 class _Preloadable(Protocol):
     async def preload(self) -> None: ...
+
+
+@runtime_checkable
+class _Startable(Protocol):
+    async def start(self, team_id: str) -> None: ...
 
 
 @runtime_checkable
@@ -117,8 +124,10 @@ class Application:
         preloads: list[Callable[[], Awaitable[None]]],
         closers: list[Callable[[], Awaitable[None]]],
         log_guard: Callable[[], None],
+        tokens: UserTokenStore | None = None,
     ) -> None:
         self.settings = settings
+        self.tokens = tokens
         self.bolt = bolt
         self.registry = registry
         self.readiness = readiness
@@ -147,6 +156,8 @@ class Application:
         self._home.bot_user_id = auth.get("user_id")
         self._authorization.set(self._home.team_id, auth.get("bot_id"), auth.get("user_id"))
         await self._learn_served_channels()
+        if isinstance(self.tokens, _Startable):
+            await self.tokens.start(self._home.team_id)
 
     @staticmethod
     def _require_email_scope(auth: object) -> None:
@@ -235,6 +246,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     telemetry = overrides.telemetry or adapters.build_telemetry(settings)
     classifier = overrides.classifier or adapters.build_classifier(settings, telemetry, clock)
     translator = overrides.translator or adapters.build_translator(settings, telemetry, clock)
+    tokens = overrides.tokens or adapters.build_token_store(settings, telemetry, clock)
 
     client = AsyncWebClient(
         token=settings.slack_bot_token.get_secret_value(),
@@ -353,4 +365,5 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         preloads,
         closers,
         log_guard,
+        tokens,
     )

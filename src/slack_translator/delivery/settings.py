@@ -11,7 +11,14 @@ from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Self, cast
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, PydanticBaseSettingsSource, SettingsConfigDict
 
 from slack_translator.domain.languages import (
@@ -73,6 +80,11 @@ class Settings(BaseSettings):
     translator_extra_body: Annotated[dict[str, Any], NoDecode] = Field(default_factory=dict)
     # CFG-17
     member_email_domains: Annotated[frozenset[str], NoDecode] = DEFAULT_MEMBER_EMAIL_DOMAINS
+    # CFG-22: where the members' tokens live. Unset: nobody can authorize and Send is unavailable.
+    # `s3://bucket/key`, or `file:///absolute/path` in development only.
+    tokens_uri: str | None = None
+    # CFG-23: required with an S3 address
+    kms_key_id: Annotated[str | None, Field(min_length=1)] = None
 
     @classmethod
     def settings_customise_sources(
@@ -153,6 +165,33 @@ class Settings(BaseSettings):
         if not domains or any(not _PLAIN_DOMAIN.match(domain) for domain in domains):
             raise ValueError("must list plain domains such as x3mads.com, without @")
         return frozenset(domains)
+
+    @field_validator("tokens_uri")
+    @classmethod
+    def _tokens_uri_is_s3_or_a_development_file(
+        cls, value: str | None, info: ValidationInfo
+    ) -> str | None:
+        if value is None:
+            return value
+        parts = urlsplit(value)
+        if parts.scheme == "s3":
+            if not parts.hostname or parts.path in ("", "/") or parts.query or parts.fragment:
+                raise ValueError("must look like s3://bucket/key")
+            return value
+        if parts.scheme == "file":
+            if info.data.get("app_env") != "development":
+                raise ValueError("a file address is accepted only when APP_ENV is development")
+            if parts.netloc or not parts.path.startswith("/") or parts.path.endswith("/"):
+                raise ValueError("must look like file:///absolute/path")
+            return value
+        raise ValueError("must be s3://bucket/key or file:///absolute/path")
+
+    @model_validator(mode="after")
+    def _s3_needs_its_key(self) -> Self:
+        s3 = self.tokens_uri is not None and self.tokens_uri.startswith("s3://")
+        if s3 and self.kms_key_id is None:
+            raise ValueError("KMS_KEY_ID is required with an S3 TOKENS_URI")
+        return self
 
     @field_validator("translator_extra_body", mode="before")
     @classmethod

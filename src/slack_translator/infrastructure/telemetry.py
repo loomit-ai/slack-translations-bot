@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from math import isfinite
 from typing import Any, Final, Literal, get_args
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 from slack_translator.domain.call_context import current_correlation_id
 from slack_translator.domain.errors import (
@@ -49,7 +49,7 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
         "prompt_version", "attempt", "latency_ms", "input_chars", "prompt_tokens",
         "completion_tokens", "outcome", "error_category", "http_status", "slack_method",
         "slack_error", "drop_reason", "recipient_count", "exception_type", "refusal_reason",
-        "author_kind", "logger", "channel_count", "step", "provider_error",
+        "author_kind", "logger", "channel_count", "step", "provider_error", "token_reason",
     }
 )  # fmt: skip
 
@@ -58,6 +58,9 @@ THIRD_PARTY_LOGGERS: Final = ("slack_bolt", "slack_sdk", "aiohttp", "httpx", "ht
 
 _LEVELS: Final = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 
+_TOKEN_REASONS: Final = frozenset(
+    {"authorized", "revoked", "uninstalled", "refused_on_send", "not_member"}
+)
 _IDENTIFIER: Final = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 _LANGUAGE_TAG: Final = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
 _SLACK_ERROR: Final = re.compile(r"[a-z0-9_.:-]{1,80}")
@@ -218,6 +221,17 @@ class LogTelemetry:
             "translator_channel_changes_total",
             "The bot being added to or removed from a channel",
             ["change"],
+            registry=reg,
+        )
+        self._token_store = Counter(
+            "translator_token_store_total",
+            "Reads and writes of the members' tokens object",
+            ["operation", "outcome"],
+            registry=reg,
+        )
+        self._tokens_stored = Gauge(
+            "translator_tokens_stored",
+            "Members with a stored token",
             registry=reg,
         )
         self._ack = Histogram(
@@ -525,6 +539,40 @@ class LogTelemetry:
             "ERROR",
             exception_type=exception_type if _EXCEPTION_NAME.fullmatch(exception_type) else None,
             correlation_id=_identifier(correlation_id),
+        )
+
+    def token_store_call(
+        self,
+        *,
+        operation: Literal["read", "write"],
+        outcome: Literal["ok", "conflict", "error"],
+        error_category: str | None = None,
+    ) -> None:
+        self._token_store.labels(operation, outcome).inc()
+        if outcome == "error":
+            self._emit(
+                "token_store.failed",
+                "WARNING",
+                operation=operation,
+                error_category=_identifier(error_category),
+            )
+
+    def tokens_stored(self, *, count: int) -> None:
+        self._tokens_stored.set(max(count, 0))
+
+    def token_changed(
+        self,
+        *,
+        outcome: Literal["stored", "deleted"],
+        reason: Literal["authorized", "revoked", "uninstalled", "refused_on_send", "not_member"],
+        user_id: str,
+    ) -> None:
+        self._emit(
+            "token.changed",
+            "INFO",
+            outcome=outcome if outcome in ("stored", "deleted") else None,
+            token_reason=reason if reason in _TOKEN_REASONS else None,
+            user_id=_identifier(user_id),
         )
 
     def emit_third_party(self, level: str, logger: str | None, exception_type: str | None) -> None:
