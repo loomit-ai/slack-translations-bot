@@ -26,7 +26,6 @@ from slack_bolt.request.async_request import AsyncBoltRequest
 
 from slack_translator.delivery.app import Application, Overrides, create_app
 from slack_translator.delivery.settings import Settings
-from slack_translator.delivery.views.notices import APP_NAME
 from slack_translator.infrastructure.lingua_classifier import LinguaClassifier
 from slack_translator.infrastructure.system_clock import SystemClock
 from slack_translator.infrastructure.telemetry import LogTelemetry
@@ -391,6 +390,8 @@ async def drill_d3(factory: TranslatorFactory) -> list[Row]:
             w.texts() == ["This message is no longer available."],
             w.texts(),
         )
+        reads = w.reads("conversations.history")
+        row.expect("source re-read once", reads == 1, reads)
         row.expect("zero translator calls", len(w.model_calls("translate")) == 0)
         row.expect("zero classifier calls", len(w.model_calls("detect")) == 0)
         row.expect("no public write", w.public_writes == [], w.public_writes)
@@ -529,7 +530,7 @@ async def drill_d5(factory: TranslatorFactory) -> list[Row]:
 
         w = await s.shortcut(KOREAN, channel=OTHER_CHANNEL)
         row = w.row("D5.7", "unserved channel: private notice, zero model calls")
-        notice = f"{APP_NAME} is unavailable in this channel."
+        notice = "loomit Translator is unavailable in this channel."
         row.expect("notice", w.texts() == [notice], w.texts())
         row.expect("zero model calls", w.no_model_calls())
         row.expect("no public write", w.public_writes == [])
