@@ -22,6 +22,7 @@ from slack_translator.domain.boundary import channel_is_allowed, membership
 from slack_translator.domain.call_context import attempt_scope
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.drafts import (
+    MAX_INPUT_CHARS,
     MAX_TRANSLATION_CHARS,
     Draft,
     DraftButton,
@@ -81,7 +82,9 @@ DIALOG_CHECK_LIMIT: Final = 1.5
 # Room beyond TRANSLATOR_TIMEOUT before the action stops waiting for one attempt (REQ-10).
 ATTEMPT_MARGIN: Final = 3.0
 
-DraftAction = Literal["send", "send_again", "edit_source", "cancel", "retry", "verify"]
+DraftAction = Literal[
+    "send", "send_again", "edit_source", "edit_translation", "cancel", "retry", "verify"
+]
 SendOutcome = Literal[
     "posted",
     "rejected",
@@ -160,11 +163,13 @@ class DraftClick:
 
 @dataclass(frozen=True, slots=True)
 class Accepted:
-    """The dialog closes; `prepare` runs after the acknowledgement."""
+    """The dialog closes; `prepare` runs after the acknowledgement. An edited translation is
+    already prepared (`prepared`): there is no model call, only the new preview to show."""
 
     draft_id: str
     version: int
     first: bool
+    prepared: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +337,71 @@ class ReplyToDraft:
             return Accepted(draft.draft_id, 1, first=True)
         return self._accept_edit(submission, metadata)
 
+    async def submit_translation(self, submission: DialogSubmission) -> SubmitResult:
+        """FLOW-08 steps 2 and 3 (0.4), inside Slack's 3 seconds. The member's text becomes the
+        translation exactly as typed, after REQ-13, with `edited` true. No model call of any
+        kind; an earlier verification becomes stale. `source_text` carries the edited text."""
+        try:
+            metadata = parse_metadata(submission.metadata)
+        except DraftValueError:
+            metadata = None
+        if not isinstance(metadata, EditMetadata):
+            self._telemetry.internal_error(
+                exception_type="InvalidDialogMetadata", correlation_id=submission.correlation_id
+            )
+            return Ignored()
+        owner = self._store.owner_of(metadata.draft_id)
+        if owner is not None and owner != submission.user_id:
+            self._refuse("not_owner", submission.correlation_id, None)
+            return Ignored()
+        current = self._store.get(metadata.draft_id)
+        channel = current.channel if isinstance(current, Draft) else None
+        if not await self._admitted_in_time(
+            submission.user_id, submission.team_id, channel, submission.correlation_id
+        ):
+            return Ignored()
+
+        problem = input_problem(submission.source_text)
+        if problem is not None:
+            return Invalid(dict(self._presenter.translation_errors(problem=problem)))
+        # From here to `complete` nothing waits: the check and the change are one step.
+        current = self._store.get(metadata.draft_id)
+        if not isinstance(current, Draft):
+            return Invalid(dict(self._presenter.translation_errors(problem=None, dialog="gone")))
+        if current.state != "ready" or current.version != metadata.version:
+            return Invalid(dict(self._presenter.translation_errors(problem=None, dialog="stale")))
+        changed = self._store.begin_change(metadata.draft_id, submission.user_id, metadata.version)
+        if isinstance(changed, str):
+            dialog: Literal["stale", "gone"] = (
+                "gone" if changed in ("missing", "sent", "cancelled") else "stale"
+            )
+            return Invalid(dict(self._presenter.translation_errors(problem=None, dialog=dialog)))
+        self._store.complete(
+            changed.draft_id,
+            changed.version,
+            state="ready",
+            translated_text=safe_translation(submission.source_text, changed.source_text),
+            edited=True,
+        )
+        self._trace_draft("changed", submission.correlation_id)
+        return Accepted(changed.draft_id, changed.version, first=False, prepared=True)
+
+    async def show_edited(self, draft_id: str, version: int) -> None:
+        """The preview of a saved translation edit, superseding the card (20.6)."""
+        current = self._store.get(draft_id)
+        if not isinstance(current, Draft) or current.version != version:
+            return
+        self._trace_draft("prepared", None)
+        self._telemetry.reply_previewed(
+            entry=current.entry,
+            outcome="ready",
+            target_language=current.target,
+            edited=True,
+            channel_id=current.channel,
+        )
+        message = self._presenter.preview(current, thread_link=await self._thread_link(current))
+        await self._show_result(current, message, current.response_url, card_removed=False)
+
     def _accept_edit(self, submission: DialogSubmission, metadata: EditMetadata) -> SubmitResult:
         changed = self._store.begin_change(
             metadata.draft_id,
@@ -460,6 +530,7 @@ class ReplyToDraft:
             "send": self._send,
             "send_again": self._send,
             "edit_source": self._edit_source,
+            "edit_translation": self._edit_translation,
             "cancel": self._cancel,
             "retry": self._retry,
             "verify": self._verify,
@@ -515,6 +586,27 @@ class ReplyToDraft:
         if outcome in ("sent",):
             await self._show_gone(click, "sent")
         # busy: the draft is being sent; the outcome card follows and replaces this one.
+
+    async def _edit_translation(self, click: DraftClick, draft: Draft) -> None:
+        """FLOW-08 step 1 (0.4): the Edit translation dialog, for a ready draft whose translation
+        fits the field. Anything else shows the draft as it is now."""
+        if click.trigger_id is None:
+            return
+        if (
+            draft.state != "ready"
+            or draft.version != click.button.version
+            or len(outbound_text(draft)) > MAX_INPUT_CHARS
+        ):
+            await self._refresh(click, draft, stale=draft.version != click.button.version)
+            return
+        if not await self._open_dialog(click.trigger_id, self._presenter.translation_editor(draft)):
+            await self._show_result(
+                draft,
+                self._presenter.notice("dialog_not_opened_translation"),
+                click.response_url,
+                card_removed=False,
+                keep_card=True,
+            )
 
     async def _edit_source(self, click: DraftClick, draft: Draft) -> None:
         if click.trigger_id is None:

@@ -18,6 +18,8 @@ from slack_translator.delivery.views.reply_cards import (
     SOURCE_BLOCK,
     TARGET_ACTION,
     TARGET_BLOCK,
+    TRANSLATION_ACTION,
+    TRANSLATION_BLOCK,
 )
 from slack_translator.domain.action_values import ActionValueError, parse
 from slack_translator.domain.drafts import DraftValueError, parse_button
@@ -29,6 +31,7 @@ _ACTIONS: dict[str, DraftAction] = {
     "draft_send": "send",
     "draft_send_again": "send_again",
     "draft_edit_source": "edit_source",
+    "draft_edit_translation": "edit_translation",
     "draft_cancel": "cancel",
     "draft_retry": "retry",
     "draft_verify": "verify",
@@ -81,6 +84,29 @@ def parse_submission(body: dict[str, Any], correlation_id: str) -> DialogSubmiss
         metadata=metadata,
         source_text=source if isinstance(source, str) else "",
         target=selected if isinstance(selected, str) else None,
+    )
+
+
+def parse_translation_submission(
+    body: dict[str, Any], correlation_id: str
+) -> DialogSubmission | None:
+    """`view_submission` of `translation_edit` (0.4). The edited text travels as `source_text`;
+    there is no language choice in this dialog."""
+    view = _mapping(body.get("view"))
+    user = _mapping(body.get("user"))
+    user_id = _string(user.get("id"))
+    metadata = view.get("private_metadata")
+    values = _mapping(_mapping(view.get("state")).get("values"))
+    text = _mapping(_mapping(values.get(TRANSLATION_BLOCK)).get(TRANSLATION_ACTION)).get("value")
+    if user_id is None or not isinstance(metadata, str):
+        return None
+    return DialogSubmission(
+        correlation_id=correlation_id,
+        user_id=user_id,
+        team_id=_string(user.get("team_id")),
+        metadata=metadata,
+        source_text=text if isinstance(text, str) else "",
+        target=None,
     )
 
 

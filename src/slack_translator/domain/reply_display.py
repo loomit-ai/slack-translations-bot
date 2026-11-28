@@ -22,6 +22,7 @@ Gone = Literal["sent", "cancelled", "expired"]
 Notice = Literal[
     "dialog_not_opened_reply",
     "dialog_not_opened_edit",
+    "dialog_not_opened_translation",
     "not_allowed",
     "no_languages",
 ]
@@ -87,6 +88,16 @@ class DraftPresenter(Protocol):
 
     def composer(self, composer: Composer) -> dict[str, Any]:
         """The modal view (UI-21, UI-25)."""
+        ...
+
+    def translation_editor(self, draft: Draft) -> dict[str, Any]:
+        """UI-26: the Edit translation dialog for the draft's current version (0.4)."""
+        ...
+
+    def translation_errors(
+        self, *, problem: InputProblem | None, dialog: DialogProblem | None = None
+    ) -> Mapping[str, str]:
+        """UI-22 and UI-33's inline errors for the Edit translation dialog."""
         ...
 
     def input_errors(

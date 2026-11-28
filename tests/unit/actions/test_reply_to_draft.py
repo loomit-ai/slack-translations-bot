@@ -337,7 +337,7 @@ async def test_the_first_preview_is_private_in_the_thread_and_shows_exactly_what
     (shown,) = r.responder.shown
     assert (shown.route, shown.thread_ts) == ("ephemeral", ROOT)
     assert "Message to send · Korean\n파란 상자는 화요일에 도착합니다." in shown.text
-    assert "Send · Verify translation · Edit original · Cancel" in shown.text
+    assert "Send · Verify translation · Edit translation · Edit original · Cancel" in shown.text
     assert r.translator.calls[0].target_language == "ko"
     assert r.translator.calls[0].source_language_hint == "en"
     assert r.verifier.calls == []
@@ -816,7 +816,7 @@ async def test_the_verify_button_is_hidden_when_back_translation_is_off() -> Non
     r = rig(verify_button=False)
     await previewed(r)
     assert "Verify translation" not in r.responder.shown[0].text
-    assert "Send · Edit original · Cancel" in r.responder.shown[0].text
+    assert "Send · Edit translation · Edit original · Cancel" in r.responder.shown[0].text
 
 
 async def test_an_edit_makes_an_earlier_verification_stale() -> None:
@@ -912,3 +912,210 @@ async def test_the_open_drafts_gauge_is_reported_on_create_send_and_cancel() -> 
 
     counts = [e.fields["count"] for e in r.telemetry.named("drafts_open")]
     assert counts == [1, 0, 1, 0]
+
+
+# --- FLOW-08 · Edit the translation (0.4) --------------------------------------------------
+
+
+def translation_edit(text: str, version: int = 1, user: str = MEMBER) -> DialogSubmission:
+    metadata = encode_metadata(EditMetadata(DRAFT_ID, version))
+    return DialogSubmission("c3", user, HOME, metadata, text, None)
+
+
+async def test_edit_translation_opens_the_dialog_with_the_original_and_the_translation() -> None:
+    r = rig()
+    await previewed(r)
+    card = r.responder.shown[0]
+    assert "Send · Verify translation · Edit translation · Edit original · Cancel" in card.text
+
+    await r.action.click(click("edit_translation"))
+
+    (view,) = r.responder.modals
+    assert (view["callback_id"], view["title"]["text"], view["submit"]["text"]) == (
+        "translation_edit",
+        "Edit translation",
+        "Save changes",
+    )
+    assert json.loads(view["private_metadata"]) == {"v": 1, "d": DRAFT_ID, "n": 1}
+    field = view["blocks"][-1]
+    assert field["block_id"] == "edit_translation"
+    assert field["label"]["text"] == "Translation in Korean"
+    assert field["element"]["initial_value"] == "파란 상자는 화요일에 도착합니다."
+    assert view["blocks"][1]["text"]["text"] == "The blue box arrives on Tuesday."
+
+
+async def test_a_saved_edit_is_sent_exactly_as_typed_with_no_model_call() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.click(click("edit_translation"))
+    calls = len(r.translator.calls)
+    r.responder.shown.clear()
+
+    result = await r.action.submit_translation(translation_edit("파란 상자는 수요일에 와요."))
+    assert result == Accepted(DRAFT_ID, 2, first=False, prepared=True)
+    await r.action.show_edited(DRAFT_ID, 2)
+
+    assert len(r.translator.calls) == calls and r.verifier.calls == []
+    card = last_card(r)
+    assert "Message to send · Korean · Edited by you\n파란 상자는 수요일에 와요." in card.text
+    assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
+
+    await r.action.click(click("send", version=2))
+    assert r.poster.posts[0].translated_text == "파란 상자는 수요일에 와요."
+    assert r.telemetry.named("reply_send")[0].fields["edited"] is True
+
+
+async def test_an_old_send_after_an_edit_refreshes_and_posts_nothing() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.submit_translation(translation_edit("새 번역"))
+    r.responder.shown.clear()
+
+    await r.action.click(click("send", version=1))
+
+    assert r.poster.posts == []
+    assert "This reply has changed. Review the latest version before sending." in (
+        last_card(r).text
+    )
+
+
+async def test_a_mention_typed_into_the_translation_is_posted_as_plain_characters() -> None:
+    r = rig()
+    await previewed(r)
+
+    await r.action.submit_translation(translation_edit("<!here> 파란 상자 <https://x.test|여기>"))
+    await r.action.click(click("send", version=2))
+
+    posted = r.poster.posts[0].translated_text or ""
+    assert "<!here>" not in posted and "&lt;!here&gt;" in posted
+    assert "<https://x.test|여기>" not in posted
+
+
+async def test_a_mention_from_the_original_stays_active_in_an_edit() -> None:
+    r = rig()
+    r.translator.script = ["<@U0123ABCDE> 확인해 주세요"]
+    result = await r.action.submit(submission(text="Ask <@U0123ABCDE> please"))
+    assert isinstance(result, Accepted)
+    await r.action.prepare(DRAFT_ID, 1, first=True)
+
+    await r.action.submit_translation(translation_edit("<@U0123ABCDE> 님 확인 부탁해요"))
+
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft)
+    assert current.translated_text == "<@U0123ABCDE> 님 확인 부탁해요"
+
+
+async def test_a_plain_mention_shows_as_typed_in_the_edit_field() -> None:
+    r = rig()
+    r.translator.script = ["<!channel> 파란 상자"]
+    await previewed(r)
+
+    await r.action.click(click("edit_translation"))
+
+    assert r.responder.modals[0]["blocks"][-1]["element"]["initial_value"] == "<!channel> 파란 상자"
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("   ", "Enter the translation."),
+        ("가" * 3001, "Shorten the translation to 3,000 characters or fewer."),
+    ],
+)
+async def test_an_invalid_edit_stays_in_the_dialog(text: str, error: str) -> None:
+    r = rig()
+    await previewed(r)
+    assert await r.action.submit_translation(translation_edit(text)) == Invalid(
+        {"edit_translation": error}
+    )
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and current.version == 1
+
+
+async def test_an_edit_of_an_older_or_gone_draft_is_an_inline_error() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.submit_translation(translation_edit("하나"))
+
+    assert await r.action.submit_translation(translation_edit("둘")) == Invalid(
+        {"edit_translation": "This draft changed. Close this dialog and review the latest version."}
+    )
+    r.store.finish(DRAFT_ID, "cancelled")
+    assert await r.action.submit_translation(translation_edit("셋", version=2)) == Invalid(
+        {"edit_translation": "This draft has expired. Close this dialog and start again."}
+    )
+
+
+async def test_someone_elses_edit_is_ignored() -> None:
+    r = rig()
+    await previewed(r)
+    assert await r.action.submit_translation(translation_edit("남의 것", user=OTHER)) == Ignored()
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and current.version == 1
+
+
+async def test_reply_metadata_on_the_translation_dialog_is_ignored() -> None:
+    r = rig()
+    tampered = DialogSubmission("c", MEMBER, HOME, submission().metadata, "x", None)
+    assert await r.action.submit_translation(tampered) == Ignored()
+
+
+async def test_a_translation_over_3000_characters_has_no_edit_button_and_a_hint() -> None:
+    r = rig()
+    r.translator.script = ["가" * 3001]
+    await previewed(r)
+
+    card = r.responder.shown[0]
+    assert "To change this translation, shorten your original reply." in card.text
+    actions = [e["action_id"] for e in card.blocks[-1]["elements"]]
+    assert "draft_edit_translation" not in actions and "draft_edit_source" in actions
+
+    await r.action.click(click("edit_translation"))
+    assert r.responder.modals == []
+
+
+async def test_an_edit_makes_a_verification_stale_and_starts_no_check() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.click(click("verify"))
+
+    await r.action.submit_translation(translation_edit("새 번역"))
+    await r.action.show_edited(DRAFT_ID, 2)
+
+    assert len(r.verifier.calls) == 1
+    card = last_card(r)
+    assert "The text has changed since the last check." in card.text
+    assert "Back-translation" not in card.text
+
+
+async def test_edit_original_after_a_manual_edit_warns_and_regenerates() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.submit_translation(translation_edit("내가 고친 번역"))
+
+    await r.action.click(click("edit_source", version=2))
+    view = r.responder.modals[-1]
+    assert view["blocks"][1]["text"]["text"] == (
+        "Previewing again will replace your changes to the translation."
+    )
+
+    result = await r.action.submit(
+        submission(metadata=encode_metadata(EditMetadata(DRAFT_ID, 2)), text="New words")
+    )
+    assert isinstance(result, Accepted)
+    await r.action.prepare(DRAFT_ID, 3, first=False)
+    current = r.store.get(DRAFT_ID)
+    assert isinstance(current, Draft) and current.edited is False
+    assert "Edited by you" not in last_card(r).text
+
+
+async def test_a_translation_dialog_that_cannot_open_keeps_the_preview() -> None:
+    r = rig()
+    await previewed(r)
+    r.responder.fail_modal = True
+    r.responder.shown.clear()
+
+    await r.action.click(click("edit_translation"))
+
+    assert r.responder.routes() == [("ephemeral", None)]
+    assert r.responder.shown[0].text == "The dialog couldn’t open. Choose Edit translation again."

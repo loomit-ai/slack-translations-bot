@@ -128,6 +128,7 @@ class TestAcknowledgement:
             # tests/integration/test_reply.py: the reply flow's acknowledgement tests.
             "reply_open",
             "reply_modal",
+            "translation_edit",
             "draft_*",
             "draft_authorize",
         }

@@ -2,6 +2,7 @@
 
     reply_open_payload(response_url=...)            the Reply button on a private translation
     reply_submission(metadata, text=..., target=...) the reply dialog's view_submission
+    translation_submission(metadata, text=...)       the Edit translation dialog's submission
     draft_click_payload(action, draft_id, version, response_url=...)  any draft button
 
 `metadata` is the `private_metadata` the app put on the dialog: read it from the recorded
@@ -61,6 +62,28 @@ def reply_submission(
                             "selected_option": {"value": target},
                         }
                     },
+                }
+            },
+        },
+    }
+
+
+def translation_submission(metadata: str, *, text: str, user: str = MEMBER) -> dict[str, Any]:
+    """The Edit translation dialog's view_submission (0.4)."""
+    return {
+        "type": "view_submission",
+        "team": {"id": HOME},
+        "user": {"id": user, "team_id": HOME},
+        "view": {
+            "id": "V0124",
+            "type": "modal",
+            "callback_id": "translation_edit",
+            "private_metadata": metadata,
+            "state": {
+                "values": {
+                    "edit_translation": {
+                        "translation_text": {"type": "plain_text_input", "value": text}
+                    }
                 }
             },
         },

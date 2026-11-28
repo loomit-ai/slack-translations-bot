@@ -296,3 +296,33 @@ async def test_the_private_translation_carries_a_reply_button_for_the_answered_m
         "tr": THREAD_ROOT,
         "l": "ko",
     }
+
+
+async def test_an_edited_translation_is_posted_as_typed_through_the_real_app(
+    r: ReplyHarness,
+) -> None:
+    from tests.support.reply_payloads import translation_submission
+
+    draft = await preview(r)
+    await r.deliver_and_settle(draft_click(r, "draft_edit_translation", draft))
+    view = r.slack.calls_of("views.open")[-1].payload["view"]
+    assert view["callback_id"] == "translation_edit"
+    calls = len(r.translator.calls)
+
+    blank = await r.deliver_and_settle(translation_submission(view["private_metadata"], text=" "))
+    assert blank is not None
+    assert json.loads(blank.body) == {
+        "response_action": "errors",
+        "errors": {"edit_translation": "Enter the translation."},
+    }
+
+    saved = await r.deliver_and_settle(
+        translation_submission(view["private_metadata"], text="파란 상자는 수요일에 와요.")
+    )
+    assert saved is not None and saved.body == ""
+    assert len(r.translator.calls) == calls
+    assert "Edited by you" in r.ephemerals()[-1]["text"]
+
+    await r.deliver_and_settle(draft_click(r, "draft_send", r.draft()))
+    (post,) = r.slack.member_posts()
+    assert post.payload["text"] == "파란 상자는 수요일에 와요."

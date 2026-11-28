@@ -13,7 +13,9 @@ from typing import Any, Final
 from slack_translator.delivery.views.notices import APP_NAME, not_allowed_message
 from slack_translator.delivery.views.ui_04_result import split_sections
 from slack_translator.domain.drafts import (
+    MAX_INPUT_CHARS,
     Draft,
+    EditMetadata,
     Entry,
     InputProblem,
     encode_button,
@@ -42,11 +44,15 @@ TARGET_ACTION: Final = "target_language"
 SEND: Final = "draft_send"
 SEND_AGAIN: Final = "draft_send_again"
 EDIT_SOURCE: Final = "draft_edit_source"
+EDIT_TRANSLATION: Final = "draft_edit_translation"
+TRANSLATION_MODAL: Final = "translation_edit"
+TRANSLATION_BLOCK: Final = "edit_translation"
+TRANSLATION_ACTION: Final = "translation_text"
 CANCEL: Final = "draft_cancel"
 RETRY: Final = "draft_retry"
 VERIFY: Final = "draft_verify"
 AUTHORIZE: Final = "draft_authorize"
-DRAFT_ACTIONS: Final = (SEND, SEND_AGAIN, EDIT_SOURCE, CANCEL, RETRY, VERIFY)
+DRAFT_ACTIONS: Final = (SEND, SEND_AGAIN, EDIT_SOURCE, EDIT_TRANSLATION, CANCEL, RETRY, VERIFY)
 
 STATUS_TEXT: Final[Mapping[Status, str]] = {
     "translating": "Translating your reply…",
@@ -69,6 +75,7 @@ OTHER_REJECTION: Final = "Slack rejected this reply. Check the destination befor
 NOTICES: Final[Mapping[Notice, str]] = {
     "dialog_not_opened_reply": "The dialog couldn’t open. Choose Reply again.",
     "dialog_not_opened_edit": "The dialog couldn’t open. Choose Edit original again.",
+    "dialog_not_opened_translation": "The dialog couldn’t open. Choose Edit translation again.",
     "not_allowed": "",
     "no_languages": "There are no reply languages configured. Ask an app admin to add one.",
 }
@@ -161,9 +168,14 @@ class SlackDraftPresenter:
             card.actions(draft, [(SEND_AGAIN, "Send again", False), (CANCEL, "Cancel", False)])
             return card.message()
         self._verification(card, draft)
+        editable = len(outbound_text(draft)) <= MAX_INPUT_CHARS
+        if not editable:
+            card.line(TOO_LONG_TO_EDIT, plain=True)
         buttons = [(SEND, "Send", True)]
         if self._verify_button:
             buttons.append((VERIFY, "Verify translation", False))
+        if editable:
+            buttons.append((EDIT_TRANSLATION, "Edit translation", False))
         buttons += [(EDIT_SOURCE, "Edit original", False), (CANCEL, "Cancel", False)]
         card.actions(draft, buttons)
         return card.message()
@@ -349,6 +361,53 @@ class SlackDraftPresenter:
             "blocks": blocks,
         }
 
+    def translation_editor(self, draft: Draft) -> dict[str, Any]:
+        """UI-26. The original is read-only context; the field holds the translation as the
+        member would read it, so a control sequence REQ-13 made plain shows as typed."""
+        language = target_name(draft.target, self._languages)
+        blocks: list[dict[str, Any]] = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": "*Your original*"}},
+            *(
+                {"type": "section", "text": {"type": "plain_text", "text": chunk}}
+                for chunk in split_sections(draft.source_text)
+                if chunk.strip()
+            ),
+            {
+                "type": "input",
+                "block_id": TRANSLATION_BLOCK,
+                "label": {"type": "plain_text", "text": f"Translation in {language}"},
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": TRANSLATION_ACTION,
+                    "multiline": True,
+                    "max_length": MAX_INPUT_CHARS,
+                    "initial_value": _as_typed(outbound_text(draft)),
+                },
+            },
+        ]
+        return {
+            "type": "modal",
+            "callback_id": TRANSLATION_MODAL,
+            "title": {"type": "plain_text", "text": "Edit translation"},
+            "submit": {"type": "plain_text", "text": "Save changes"},
+            "close": {"type": "plain_text", "text": "Close"},
+            "private_metadata": encode_metadata(EditMetadata(draft.draft_id, draft.version)),
+            "blocks": blocks,
+        }
+
+    def translation_errors(
+        self, *, problem: InputProblem | None, dialog: DialogProblem | None = None
+    ) -> Mapping[str, str]:
+        if dialog == "stale":
+            return {TRANSLATION_BLOCK: DRAFT_CHANGED}
+        if dialog == "gone":
+            return {TRANSLATION_BLOCK: DRAFT_EXPIRED}
+        if problem == "blank":
+            return {TRANSLATION_BLOCK: "Enter the translation."}
+        if problem == "too_long":
+            return {TRANSLATION_BLOCK: "Shorten the translation to 3,000 characters or fewer."}
+        return {}
+
     def input_errors(
         self,
         *,
@@ -358,12 +417,10 @@ class SlackDraftPresenter:
     ) -> Mapping[str, str]:
         errors: dict[str, str] = {}
         if dialog == "stale":
-            errors[SOURCE_BLOCK] = (
-                "This draft changed. Close this dialog and review the latest version."
-            )
+            errors[SOURCE_BLOCK] = DRAFT_CHANGED
             return errors
         if dialog == "gone":
-            errors[SOURCE_BLOCK] = "This draft has expired. Close this dialog and start again."
+            errors[SOURCE_BLOCK] = DRAFT_EXPIRED
             return errors
         if source == "blank":
             errors[SOURCE_BLOCK] = "Enter your reply."
@@ -375,6 +432,9 @@ class SlackDraftPresenter:
 
 
 _UNKNOWN: Final = "It may have been sent, check the thread."
+DRAFT_CHANGED: Final = "This draft changed. Close this dialog and review the latest version."
+DRAFT_EXPIRED: Final = "This draft has expired. Close this dialog and start again."
+TOO_LONG_TO_EDIT: Final = "To change this translation, shorten your original reply."
 PERMISSION_UNCHECKED: Final = (
     "We couldn’t check your permission to post. Wait a moment, then choose Send on your preview."
 )
@@ -493,6 +553,12 @@ def _permission_unchecked(draft: Draft) -> str:
     if draft.entry == "command":
         return PERMISSION_UNCHECKED_AGAIN_TOP
     return PERMISSION_UNCHECKED_AGAIN
+
+
+def _as_typed(text: str) -> str:
+    """The stored translation shows a control sequence REQ-13 made plain as `&lt;…&gt;`. In the
+    edit field the member sees `<…>`; saving runs REQ-13 again, so it stays plain."""
+    return text.replace("&lt;", "<").replace("&gt;", ">")
 
 
 def _rejection_text(rejection: Rejection) -> str:

@@ -19,19 +19,21 @@ from slack_translator.delivery.reply_payloads import (
     parse_draft_click,
     parse_reply_open,
     parse_submission,
+    parse_translation_submission,
 )
 from slack_translator.delivery.views.reply_cards import (
     AUTHORIZE,
     DRAFT_ACTIONS,
     REPLY_MODAL,
     REPLY_OPEN,
+    TRANSLATION_MODAL,
 )
 from slack_translator.domain.call_context import correlation_scope
 
 # The checks and validation must leave room inside Slack's 3 seconds for the answer itself.
 SUBMIT_LIMIT: Final = 2.5
 DRAFT_BUTTONS: Final = re.compile("^(" + "|".join(DRAFT_ACTIONS) + ")$")
-NAMES: Final = (REPLY_OPEN, REPLY_MODAL, "draft_*", AUTHORIZE)
+NAMES: Final = (REPLY_OPEN, REPLY_MODAL, TRANSLATION_MODAL, "draft_*", AUTHORIZE)
 
 
 def register(app: AsyncApp, context: ListenerContext, reply: ReplyToDraft) -> None:
@@ -69,6 +71,27 @@ def register(app: AsyncApp, context: ListenerContext, reply: ReplyToDraft) -> No
                 await context.registry.run(
                     reply.prepare(result.draft_id, result.version, first=result.first)
                 )
+
+    @app.view(TRANSLATION_MODAL)
+    async def translation_edit(ack: AsyncAck, body: dict[str, Any]) -> None:
+        submission = parse_translation_submission(body, correlation_id=uuid.uuid4().hex)
+        if submission is None:
+            await ack()
+            context.telemetry.internal_error(exception_type="InvalidPayload", correlation_id=None)
+            return
+        with correlation_scope(submission.correlation_id):
+            try:
+                async with asyncio.timeout(SUBMIT_LIMIT):
+                    result = await reply.submit_translation(submission)
+            except TimeoutError:
+                await ack()
+                return
+            if isinstance(result, Invalid):
+                await ack(response_action="errors", errors=result.errors)
+                return
+            await ack()
+            if isinstance(result, Accepted):
+                await context.registry.run(reply.show_edited(result.draft_id, result.version))
 
     @app.action(DRAFT_BUTTONS)
     async def draft_button(ack: AsyncAck, body: dict[str, Any]) -> None:

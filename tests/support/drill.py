@@ -51,6 +51,7 @@ from tests.support.reply_payloads import (
     draft_click_payload,
     reply_open_payload,
     reply_submission,
+    translation_submission,
 )
 
 KOREAN = "파란 상자에 종이 별이 세 개 있어요."
@@ -61,6 +62,7 @@ FAILED_CARD = "We couldn’t translate this message. Retry translation."
 FAKE_PREFIX = "[fake translation] "
 REPLY = "The three paper stars are in the blue box on the table."
 MEMBER_TOKEN = "xoxp-drill-member"
+EDITED = "파란 상자 안에 종이 별 세 개가 있어요."
 
 # A translator that answers `--fail-status 503 --fail-first 1`: one failure, then a success.
 FLAKY = ["--fail-status", "503", "--fail-first", "1", "--echo-error", "--delay", "0.2"]
@@ -714,8 +716,15 @@ async def drill_r(factory: TranslatorFactory) -> list[Row]:
         row.expect("in the thread, for the member", card.get("thread_ts") == THREAD_ROOT)
         row.expect("shows exactly what will be sent", expected in w.shown(), w.shown())
         row.expect(
-            "Send, Verify, Edit original, Cancel",
-            _buttons(card) == ["draft_send", "draft_verify", "draft_edit_source", "draft_cancel"],
+            "Send, Verify, Edit translation, Edit original, Cancel",
+            _buttons(card)
+            == [
+                "draft_send",
+                "draft_verify",
+                "draft_edit_translation",
+                "draft_edit_source",
+                "draft_cancel",
+            ],
             _buttons(card),
         )
         row.expect("nothing posted yet", w.member_posts == [])
@@ -803,6 +812,35 @@ async def drill_r(factory: TranslatorFactory) -> list[Row]:
         traces = [e for e in whole.events if e["event"] == "trace"]
         steps = {e.get("step") for e in traces}
         row.expect("the send is traced", {"send_decided", "posted"} <= steps, steps)
+        rows.append(row)
+
+    async with scene(factory) as s:
+        _, draft = await s.reply(REPLY)
+        if draft is None:
+            return rows
+        w = await s.click("draft_edit_translation", draft)
+        views = s.slack.calls_of("views.open")
+        edited = f"{EDITED} <!channel>"
+        if len(views) >= 2:
+            metadata = views[-1].payload["view"]["private_metadata"]
+            await s._dispatch(translation_submission(metadata, text=edited), w)
+        current = s.draft() or draft
+        await s.click("draft_send", current, window=w)
+        row = w.row("R7", "Edit translation: posted as typed, no model call, a new mention plain")
+        row.expect("the edit dialog opened", len(views) == 2, len(views))
+        row.expect("zero model calls for the edit", w.no_model_calls(), w.counts())
+        row.expect("marked Edited by you", "Edited by you" in w.shown())
+        row.expect("version raised", current.version == draft.version + 1, current.version)
+        posts = w.member_posts
+        row.expect("one post", len(posts) == 1, len(posts))
+        text = str((posts or [{}])[0].get("text"))
+        row.expect(
+            "the edited text, with the typed mention as plain characters",
+            text == f"{EDITED} &lt;!channel&gt;",
+            text,
+        )
+        sends = [e.get("edited") for e in w.named("reply.send")]
+        row.expect("counted as edited", sends == [True], sends)
         rows.append(row)
     return rows
 

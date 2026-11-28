@@ -6,6 +6,7 @@ from slack_translator.delivery.reply_payloads import (
     parse_draft_click,
     parse_reply_open,
     parse_submission,
+    parse_translation_submission,
 )
 from slack_translator.domain.action_values import ActionValue, encode
 from slack_translator.domain.drafts import encode_button
@@ -102,3 +103,36 @@ def test_an_empty_dialog_submission_reads_as_blank_and_missing() -> None:
     assert submission is not None
     assert (submission.source_text, submission.target) == ("", None)
     assert parse_submission({"view": {}}, "c1") is None
+
+
+def test_a_translation_edit_submission() -> None:
+    body = {
+        "type": "view_submission",
+        "user": {"id": "U0MEMBER", "team_id": "T0HOME"},
+        "view": {
+            "callback_id": "translation_edit",
+            "private_metadata": '{"v":1}',
+            "state": {
+                "values": {
+                    "edit_translation": {
+                        "translation_text": {"type": "plain_text_input", "value": "새 번역"}
+                    }
+                }
+            },
+        },
+    }
+    submission = parse_translation_submission(body, "c1")
+    assert submission is not None
+    assert (submission.source_text, submission.target) == ("새 번역", None)
+    assert parse_translation_submission({"view": {}}, "c1") is None
+    empty = parse_translation_submission(
+        {"user": {"id": "U1"}, "view": {"private_metadata": ""}}, "c"
+    )
+    assert empty is not None and empty.source_text == ""
+
+
+def test_the_edit_translation_button() -> None:
+    click = parse_draft_click(
+        block_actions("draft_edit_translation", encode_button(DRAFT_ID, 1)), "c"
+    )
+    assert click is not None and click.action == "edit_translation"
