@@ -90,12 +90,9 @@ VERIFY_FAILED: Final = (
     "to try again."
 )
 VERIFY_STALE: Final = (
-    "The text has changed since the last check. Choose Verify translation to check this version."
+    "The text has changed since the last check. You can send this version or choose Verify "
+    "translation to check it."
 )
-SEND_WARNINGS: Final = {
-    "failed": "We couldn’t verify this translation. Send it as shown?",
-    "stale": "The text has changed since the last check. Send this version?",
-}
 
 
 class SlackDraftPresenter:
@@ -459,14 +456,6 @@ def _button(action_id: str, label: str, draft: Draft, *, primary: bool) -> dict[
     }
     if primary:
         button["style"] = "primary"
-    warning = draft.verification.warning() if draft.verification is not None else None
-    if action_id == SEND and warning is not None:
-        button["confirm"] = {
-            "title": {"type": "plain_text", "text": "Send this translation?"},
-            "text": {"type": "plain_text", "text": SEND_WARNINGS[warning]},
-            "confirm": {"type": "plain_text", "text": "Send"},
-            "deny": {"type": "plain_text", "text": "Go back"},
-        }
     if action_id == SEND_AGAIN:
         in_thread = draft.entry != "command"
         body = (

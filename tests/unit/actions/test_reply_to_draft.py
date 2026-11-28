@@ -774,7 +774,7 @@ async def test_verify_outside_a_thread_shows_checking_on_the_card_with_send() ->
     assert "Send ·" in r.responder.shown[0].text
 
 
-async def test_a_failed_verification_is_not_retried_and_send_carries_a_warning() -> None:
+async def test_a_failed_verification_is_not_retried_and_send_stays_one_click() -> None:
     r = rig()
     r.verifier.script = [ModelError(ModelErrorCategory.TIMEOUT, "translate")]
     await previewed(r)
@@ -785,9 +785,7 @@ async def test_a_failed_verification_is_not_retried_and_send_carries_a_warning()
     card = last_card(r)
     assert "We couldn’t verify this translation." in card.text
     send = card.blocks[-1]["elements"][0]
-    assert send["confirm"]["text"]["text"] == (
-        "We couldn’t verify this translation. Send it as shown?"
-    )
+    assert send["action_id"] == "draft_send" and "confirm" not in send  # UI-29
 
 
 async def test_a_verification_that_ends_after_send_is_dropped() -> None:
@@ -833,8 +831,9 @@ async def test_an_edit_makes_an_earlier_verification_stale() -> None:
     card = last_card(r)
     assert "The text has changed since the last check." in card.text
     assert "The blue box arrives on Tuesday." not in card.text.split("Your original")[1]
+    assert "You can send this version or choose Verify translation to check it." in card.text
     send = card.blocks[-1]["elements"][0]
-    assert "Send this version?" in send["confirm"]["text"]["text"]
+    assert send["action_id"] == "draft_send" and "confirm" not in send
 
 
 # --- 20.6 fallbacks ------------------------------------------------------------------------
