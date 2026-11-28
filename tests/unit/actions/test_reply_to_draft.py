@@ -724,7 +724,10 @@ async def test_cancel_removes_the_preview_and_a_later_click_says_so() -> None:
 async def test_a_click_after_a_restart_says_the_draft_expired() -> None:
     r = rig()
     await r.action.click(click("send", card_thread_ts=ROOT))
-    assert r.responder.shown[0].text.startswith("This draft has expired.")
+    assert r.responder.shown[0].text == (
+        "This draft has expired. If you already chose Send, check the conversation for your "
+        "message before starting a new draft."
+    )
     assert r.responder.shown[0].thread_ts == ROOT
 
 
@@ -1232,3 +1235,20 @@ async def test_a_click_on_a_sent_command_draft_says_message_not_reply() -> None:
     await r.action.click(click("send"))
 
     assert r.responder.shown[0].text == "This message has already been sent."
+
+
+async def test_a_cancelled_command_draft_and_an_expired_one_use_the_known_and_neutral_notices() -> (
+    None
+):
+    r = rig()
+    await r.action.command(command('"Korean" "Hello there"'))
+    await r.action.click(click("cancel"))
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+    assert last_card(r).text == "This draft was cancelled."
+
+    r.clock.advance(1800)
+    await r.action.click(click("send"))
+    assert last_card(r).text.startswith("This draft has expired. If you already chose Send, check")
+    assert r.poster.posts == []

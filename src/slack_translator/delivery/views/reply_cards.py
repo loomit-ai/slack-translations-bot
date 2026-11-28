@@ -278,16 +278,10 @@ class SlackDraftPresenter:
             )
         elif gone == "cancelled":
             sentence = "This draft was cancelled."
-        elif entry == "command":
-            sentence = (
-                "This draft has expired. If you already chose Send, check the channel before "
-                f"starting again with {self._command}."
-            )
         else:
-            sentence = (
-                "This draft has expired. If you already chose Send, check the thread before "
-                "starting again from Reply."
-            )
+            # Expiry or a restart forgets the draft and where it started, so one sentence fits
+            # a reply and a /translate message alike (UI-33).
+            sentence = DRAFT_GONE
         return _single(sentence)
 
     def command_help(self, targets: Sequence[ReplyTarget]) -> PrivateMessage:
@@ -458,6 +452,10 @@ class SlackDraftPresenter:
 _UNKNOWN: Final = "It may have been sent, check the thread."
 DRAFT_CHANGED: Final = "This draft changed. Close this dialog and review the latest version."
 DRAFT_EXPIRED: Final = "This draft has expired. Close this dialog and start again."
+DRAFT_GONE: Final = (
+    "This draft has expired. If you already chose Send, check the conversation for your message "
+    "before starting a new draft."
+)
 TOO_LONG_TO_EDIT: Final = "To change this translation, shorten your original reply."
 PERMISSION_UNCHECKED: Final = (
     "We couldn’t check your permission to post. Wait a moment, then choose Send on your preview."
