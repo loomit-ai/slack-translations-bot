@@ -50,6 +50,7 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
         "completion_tokens", "outcome", "error_category", "http_status", "slack_method",
         "slack_error", "drop_reason", "recipient_count", "exception_type", "refusal_reason",
         "author_kind", "logger", "channel_count", "step", "provider_error", "token_reason",
+        "edited", "verification",
     }
 )  # fmt: skip
 
@@ -82,9 +83,24 @@ _TRACE_OUTCOMES: Final[dict[str, frozenset[str]]] = {
     "retry_note_shown": frozenset({"shown", "skipped", "failed"}),
     "output_checked": frozenset({"unchanged", "escaped"}),
     "delivered_via": frozenset({"ok", "fallback_ok", "failed"}),
+    "draft_changed": frozenset({"created", "changed", "prepared", "cancelled"}),
+    "token_checked": frozenset({"present", "absent", "store_error"}),
+    "send_decided": frozenset({"claimed", "stale", "busy", "unavailable", "not_owner"}),
+    "posted": frozenset({"posted", "rejected", "auth_invalid", "unknown"}),
+    "verified": frozenset({"shown", "failed", "dropped", "busy"}),
 }
 _TRACE_STEPS: Final = frozenset(get_args(TraceStep))
-_ENTRIES: Final = frozenset({"shortcut", "offer", "retry"})
+_ENTRIES: Final = frozenset({"shortcut", "offer", "retry", "reply", "command"})
+_REPLY_ENTRIES: Final = frozenset({"reply", "command"})
+_PREVIEW_OUTCOMES: Final = frozenset({"ready", "failed"})
+_VERIFY_OUTCOMES: Final = frozenset({"shown", "failed", "dropped", "busy"})
+_SEND_OUTCOMES: Final = frozenset(
+    {
+        "posted", "rejected", "unknown", "auth_required", "stale", "busy", "unavailable",
+        "not_owner", "store_error",
+    }
+)  # fmt: skip
+_VERIFICATIONS: Final = frozenset({"none", "running", "fresh", "failed", "stale"})
 _AUTHOR_KINDS: Final = frozenset({"x3m_member", "outside", "unverified"})
 _ERROR_CATEGORY_OF_REFUSAL: Final[dict[str, ErrorCategory]] = {
     "workspace": ErrorCategory.REFUSED_WORKSPACE,
@@ -92,6 +108,8 @@ _ERROR_CATEGORY_OF_REFUSAL: Final[dict[str, ErrorCategory]] = {
     "email_domain": ErrorCategory.REFUSED_WORKSPACE,
     "unverified": ErrorCategory.REFUSED_WORKSPACE,
     "channel": ErrorCategory.REFUSED_CHANNEL,
+    # Someone else's draft (REQ-15): refused like an outsider, and counted.
+    "not_owner": ErrorCategory.REFUSED_WORKSPACE,
 }
 
 
@@ -227,6 +245,24 @@ class LogTelemetry:
             "translator_token_store_total",
             "Reads and writes of the members' tokens object",
             ["operation", "outcome"],
+            registry=reg,
+        )
+        self._previews = Counter(
+            "translator_previews_total",
+            "Reply previews shown (MET-11)",
+            ["entry", "outcome"],
+            registry=reg,
+        )
+        self._replies = Counter(
+            "translator_replies_total",
+            "Sends of a reply in a member's name, by outcome (MET-12)",
+            ["entry", "outcome", "edited", "verification"],
+            registry=reg,
+        )
+        self._verifications = Counter(
+            "translator_verifications_total",
+            "Verify translation clicks, by outcome (MET-16)",
+            ["outcome"],
             registry=reg,
         )
         self._tokens_stored = Gauge(
@@ -573,6 +609,94 @@ class LogTelemetry:
             outcome=outcome if outcome in ("stored", "deleted") else None,
             token_reason=reason if reason in _TOKEN_REASONS else None,
             user_id=_identifier(user_id),
+        )
+
+    def reply_previewed(
+        self,
+        *,
+        entry: Literal["reply", "command"],
+        outcome: Literal["ready", "failed"],
+        target_language: str,
+        edited: bool,
+        channel_id: str,
+    ) -> None:
+        entry_ = entry if entry in _REPLY_ENTRIES else "reply"
+        outcome_ = outcome if outcome in _PREVIEW_OUTCOMES else "failed"
+        self._previews.labels(entry_, outcome_).inc()
+        self._emit(
+            "reply.previewed",
+            "INFO",
+            entry=entry_,
+            outcome=outcome_,
+            target_language=_language_tag(target_language),
+            edited=bool(edited),
+            channel_id=_identifier(channel_id),
+        )
+
+    def reply_verified(
+        self,
+        *,
+        outcome: Literal["shown", "failed", "dropped", "busy"],
+        entry: Literal["reply", "command"],
+        language: str | None,
+        target_language: str,
+        edited: bool,
+        channel_id: str,
+    ) -> None:
+        outcome_ = outcome if outcome in _VERIFY_OUTCOMES else "failed"
+        self._verifications.labels(outcome_).inc()
+        self._emit(
+            "reply.verified",
+            "INFO",
+            outcome=outcome_,
+            entry=entry if entry in _REPLY_ENTRIES else "reply",
+            language=_language_tag(language),
+            target_language=_language_tag(target_language),
+            edited=bool(edited),
+            channel_id=_identifier(channel_id),
+        )
+
+    def reply_send(
+        self,
+        *,
+        outcome: Literal[
+            "posted",
+            "rejected",
+            "unknown",
+            "auth_required",
+            "stale",
+            "busy",
+            "unavailable",
+            "not_owner",
+            "store_error",
+        ],
+        edited: bool,
+        verification: Literal["none", "running", "fresh", "failed", "stale"],
+        entry: Literal["reply", "command"],
+        channel_id: str | None,
+        user_id: str | None,
+        message_ts: str | None,
+        slack_error: str | None,
+    ) -> None:
+        outcome_ = outcome if outcome in _SEND_OUTCOMES else "unknown"
+        entry_ = entry if entry in _REPLY_ENTRIES else "reply"
+        verification_ = verification if verification in _VERIFICATIONS else "none"
+        self._replies.labels(entry_, outcome_, str(bool(edited)).lower(), verification_).inc()
+        self._emit(
+            "reply.send",
+            "INFO",
+            outcome=outcome_,
+            edited=bool(edited),
+            verification=verification_,
+            entry=entry_,
+            channel_id=_identifier(channel_id),
+            user_id=_identifier(user_id),
+            message_ts=_identifier(message_ts),
+            slack_error=(
+                slack_error
+                if slack_error is not None and _SLACK_ERROR.fullmatch(slack_error)
+                else None
+            ),
         )
 
     def emit_third_party(self, level: str, logger: str | None, exception_type: str | None) -> None:

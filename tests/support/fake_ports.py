@@ -165,6 +165,15 @@ class RecordingTelemetry:
     def token_changed(self, **fields: Any) -> None:
         self._record("token_changed", **fields)
 
+    def reply_previewed(self, **fields: Any) -> None:
+        self._record("reply_previewed", **fields)
+
+    def reply_verified(self, **fields: Any) -> None:
+        self._record("reply_verified", **fields)
+
+    def reply_send(self, **fields: Any) -> None:
+        self._record("reply_send", **fields)
+
 
 class FakeDirectory:
     """MemberDirectory for the offer step. Lookups can fail or wait, and are counted."""

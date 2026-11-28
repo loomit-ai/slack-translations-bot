@@ -22,9 +22,9 @@ from slack_translator.domain.messages import (
 )
 from slack_translator.domain.tokens import UserToken
 
-Entry = Literal["shortcut", "offer", "retry"]
+Entry = Literal["shortcut", "offer", "retry", "reply", "command"]
 AckKind = Literal["shortcut", "action"]
-RefusalReason = Literal["workspace", "guest", "email_domain", "unverified", "channel"]
+RefusalReason = Literal["workspace", "guest", "email_domain", "unverified", "channel", "not_owner"]
 DropReason = Literal["not_allowlisted", "subtype", "bot", "empty", "too_short", "duplicate"]
 ClassifyResult = Literal["customer", "team", "other", "low_confidence", "error"]
 TranslateOutcome = Literal[
@@ -50,6 +50,11 @@ TraceStep = Literal[
     "delivered_via",
     "offers_selected",
     "rate_limit_waited",
+    "draft_changed",
+    "token_checked",
+    "send_decided",
+    "posted",
+    "verified",
 ]
 OfferOutcome = Literal["sent", "failed", "expired"]
 # Who wrote the message an offer is about, for the 0.2 review of decision 1.
@@ -320,6 +325,57 @@ class Telemetry(Protocol):
         user_id: str,
     ) -> None:
         """The `token.changed` line. The caller says why; the store does not know."""
+        ...
+
+    def reply_previewed(
+        self,
+        *,
+        entry: Literal["reply", "command"],
+        outcome: Literal["ready", "failed"],
+        target_language: str,
+        edited: bool,
+        channel_id: str,
+    ) -> None:
+        """`reply.previewed` and MET-11: a draft reached `ready` or `failed`."""
+        ...
+
+    def reply_verified(
+        self,
+        *,
+        outcome: Literal["shown", "failed", "dropped", "busy"],
+        entry: Literal["reply", "command"],
+        language: str | None,
+        target_language: str,
+        edited: bool,
+        channel_id: str,
+    ) -> None:
+        """`reply.verified` and MET-16: a Verify translation click ended (decision 6)."""
+        ...
+
+    def reply_send(
+        self,
+        *,
+        outcome: Literal[
+            "posted",
+            "rejected",
+            "unknown",
+            "auth_required",
+            "stale",
+            "busy",
+            "unavailable",
+            "not_owner",
+            "store_error",
+        ],
+        edited: bool,
+        verification: Literal["none", "running", "fresh", "failed", "stale"],
+        entry: Literal["reply", "command"],
+        channel_id: str | None,
+        user_id: str | None,
+        message_ts: str | None,
+        slack_error: str | None,
+    ) -> None:
+        """`reply.send` and MET-12: a Send or Send again ended. `user_id` is on purpose: a post in
+        someone's name must be attributable (20.12)."""
         ...
 
 

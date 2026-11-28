@@ -819,3 +819,78 @@ class TestTokenEvents:
 
         [event] = r.events
         assert "token_reason" not in event and "user_id" not in event
+
+
+def test_a_reply_preview_is_logged_without_text_and_counted() -> None:
+    r = rig()
+
+    r.telemetry.reply_previewed(
+        entry="reply", outcome="ready", target_language="zh-Hant", edited=False,
+        channel_id="C0123ABCDE",
+    )  # fmt: skip
+
+    (event,) = r.events
+    assert event["event"] == "reply.previewed"
+    assert (event["entry"], event["outcome"], event["target_language"], event["edited"]) == (
+        "reply",
+        "ready",
+        "zh-Hant",
+        False,
+    )
+    assert r.count("translator_previews_total", entry="reply", outcome="ready") == 1
+
+
+def test_a_verification_is_logged_and_counted_by_outcome() -> None:
+    r = rig()
+
+    r.telemetry.reply_verified(
+        outcome="dropped", entry="reply", language="en", target_language="ko", edited=False,
+        channel_id="C0123ABCDE",
+    )  # fmt: skip
+
+    (event,) = r.events
+    assert (event["event"], event["outcome"], event["language"]) == (
+        "reply.verified",
+        "dropped",
+        "en",
+    )
+    assert r.count("translator_verifications_total", outcome="dropped") == 1
+
+
+def test_a_send_names_the_member_and_what_they_saw_and_is_counted() -> None:
+    r = rig()
+
+    r.telemetry.reply_send(
+        outcome="rejected", edited=True, verification="stale", entry="reply",
+        channel_id="C0123ABCDE", user_id="U0MEMBER", message_ts=None,
+        slack_error="not_in_channel",
+    )  # fmt: skip
+
+    (event,) = r.events
+    assert event["event"] == "reply.send"
+    assert event["user_id"] == "U0MEMBER"
+    assert (event["verification"], event["slack_error"], event["edited"]) == (
+        "stale",
+        "not_in_channel",
+        True,
+    )
+    assert (
+        r.count(
+            "translator_replies_total",
+            entry="reply",
+            outcome="rejected",
+            edited="true",
+            verification="stale",
+        )
+        == 1
+    )
+
+
+def test_reply_trace_steps_take_only_their_own_outcomes() -> None:
+    r = rig("DEBUG")
+
+    r.telemetry.trace("send_decided", correlation_id="c1", entry="reply", outcome="claimed")
+
+    assert r.events[0]["entry"] == "reply"
+    with pytest.raises(ValueError, match="outcome"):
+        r.telemetry.trace("verified", outcome="claimed")
