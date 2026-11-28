@@ -255,7 +255,7 @@ The member writes a reply in their own language and reviews a private preview of
     - Answer `response_action: "errors"` for an empty reply or one over the limit. Proposed limit: 3,000 characters, which keeps the translation near Slack's recommended 4,000 per message.
     - Otherwise answer with an empty 200, which closes the modal.
     - This payload has no `response_url`, so the first preview goes out through `chat.postEphemeral`.
-15. **Step 15, translate the reply.** Use the same endpoint and rules as step 9, with the selected language as target (`zh-Hans` or `zh-Hant` for Chinese, per the script rule). Add one rule: keep the meaning and the register, and add or drop nothing.
+15. **Step 15, translate the reply.** Use the same endpoint as step 9, with the reply's own prompt (version `step15-v1`) and the selected language as target (`zh-Hans` or `zh-Hant` for Chinese, per the script rule). The rules are those of step 9, the text as data included, plus one: keep the meaning and the register, and add or drop nothing. The exact prompt wording is owned by the Architecture contract (IF-03).
 16. **Step 16, translated text.** Handle errors as in step 10. On failure, send the member an ephemeral error that includes their text, so nothing is lost.
 17. **Step 17, private preview.** Store a draft, then show it.
     - **Draft:** `draft_id`, `version` (starts at 1), `user_id`, `channel`, `thread_ts`, source text, translated text, target language, `edited` (false), the verification state (none at first), and the preview's latest `response_url`. Kept in the bot's memory for `DRAFT_TTL`.
@@ -265,6 +265,7 @@ The member writes a reply in their own language and reviews a private preview of
 18. **Step 18, the member reviews.** Each click stores its `response_url` in the draft, so the preview can be replaced in place, or superseded by a new one inside a thread (see Private messages inside a thread). Five outcomes are possible:
     - **Verify translation** (decided Nov 28, 2026) is an optional meaning check that runs only when the member clicks it, never by itself. One click makes one model call, with no automatic retry:
       - it translates the current translation back into the language the member wrote in, or into `READ_LANGUAGE` when that language is not known;
+      - it uses the same endpoint as step 9 with its own prompt (version `verify-v1`): a faithful back-translation with no commentary and no corrections, the text handled as data as in step 9. The exact wording is owned by the Architecture contract (IF-03);
       - the preview then shows the back-translation, or a warning when the check failed. The back-translation is never sent and never logged;
       - any edit clears the result and marks the check as out of date. Only another click checks the new text;
       - **Send** stays available before, during and after a check, whatever its result. A failed or out-of-date check shows a warning before the buttons, and the member may still send.
