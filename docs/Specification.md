@@ -81,6 +81,7 @@ Runtime configuration:
 | `CLASSIFIER_TIMEOUT`, `TRANSLATOR_TIMEOUT` | Limits per call. For the classifier it caps the local detection, not a network call | 3 s, 20 s |
 | `TRANSLATOR_BASE_URL`, `TRANSLATOR_MODEL`, `TRANSLATOR_API_KEY` | The OpenAI-compatible endpoint | Required |
 | `DRAFT_TTL` | Lifetime of an unsent reply draft, kept in memory | 30 min |
+| `BACK_TRANSLATION` | `on` shows the **Verify translation** button in the reply preview. `off` hides it, and no verification call can be made | `on` |
 
 Infrastructure is one S3 bucket (an existing one works) and one pod. The bot's IAM role gets `s3:GetObject` and `s3:PutObject` on the two object keys only, and use of the KMS key. The Deployment runs one replica with the `Recreate` strategy (see State, security and privacy).
 
@@ -251,11 +252,16 @@ The member writes a reply in their own language and reviews a private preview of
 15. **Step 15, translate the reply.** Use the same endpoint and rules as step 9, with the selected language as target (`zh-Hans` or `zh-Hant` for Chinese, per the script rule). Add one rule: keep the meaning and the register, and add or drop nothing.
 16. **Step 16, translated text.** Handle errors as in step 10. On failure, send the member an ephemeral error that includes their text, so nothing is lost.
 17. **Step 17, private preview.** Store a draft, then show it.
-    - **Draft:** `draft_id`, `version` (starts at 1), `user_id`, `channel`, `thread_ts`, source text, translated text, target language, `edited` (false), and the preview's latest `response_url`. Kept in the bot's memory for `DRAFT_TTL`.
+    - **Draft:** `draft_id`, `version` (starts at 1), `user_id`, `channel`, `thread_ts`, source text, translated text, target language, `edited` (false), the verification state (none at first), and the preview's latest `response_url`. Kept in the bot's memory for `DRAFT_TTL`.
     - **Message:** send with `chat.postEphemeral` to that member. Set `thread_ts` only when the customer message was itself a thread reply, because Slack shows ephemeral thread messages only in threads that are already active.
-    - **Content:** the member's text, the translation, a label "Edited by you" when `edited` is true, and a line saying where it will be posted and that it goes out under their name.
-    - **Buttons:** **Send** (`draft_send`, primary style), **Edit translation** (`draft_edit_translation`), **Edit original** (`draft_edit_source`) and **Cancel** (`draft_cancel`). Each `value` is the `draft_id` and `version` only, never the text.
-18. **Step 18, the member reviews.** Each click stores its `response_url` in the draft, so the preview can be replaced in place. Four outcomes are possible:
+    - **Content:** the member's text, the translation, a label "Edited by you" when `edited` is true, and a line saying where it will be posted and that it goes out under their name. After a meaning check, it also shows the back-translation or a warning (step 18).
+    - **Buttons:** **Send** (`draft_send`, primary style), **Verify translation** (`draft_verify`, only when `BACK_TRANSLATION` is on), **Edit translation** (`draft_edit_translation`), **Edit original** (`draft_edit_source`) and **Cancel** (`draft_cancel`). Each `value` is the `draft_id` and `version` only, never the text.
+18. **Step 18, the member reviews.** Each click stores its `response_url` in the draft, so the preview can be replaced in place. Five outcomes are possible:
+    - **Verify translation** (decided Nov 28, 2026) is an optional meaning check that runs only when the member clicks it, never by itself. One click makes one model call, with no automatic retry:
+      - it translates the current translation back into the language the member wrote in, or into `READ_LANGUAGE` when that language is not known;
+      - the preview then shows the back-translation, or a warning when the check failed. The back-translation is never sent and never logged;
+      - any edit clears the result and marks the check as out of date. Only another click checks the new text;
+      - **Send** stays available before, during and after a check, whatever its result. A failed or out-of-date check shows a warning before the buttons, and the member may still send.
     - **Edit translation** opens the modal `translation_edit` with the click's `trigger_id`. It shows the member's original text as read-only context, and a multiline text input labelled with the target language, pre-filled with the current translation and capped at 3,000 characters. On submit:
       - reject empty text, or a draft whose `version` changed meanwhile, with `response_action: "errors"`;
       - store the text as the translation exactly as typed, with no model call, set `edited` to true and increase `version`;
@@ -273,7 +279,7 @@ The member writes a reply in their own language and reviews a private preview of
 
 The `version` check keeps the invariant that only text the member saw is posted. A Send click on a preview that an edit has since replaced cannot post the older text.
 
-**Edit translation has no automatic check.** The edited text skips the translator, so a member who does not read the target language can change its meaning without noticing. The open decisions list a back-translation line as the remedy.
+**Edit translation has no automatic check.** The edited text skips the translator, so a member who does not read the target language can change its meaning without noticing. The remedy is the optional **Verify translation** button: an edit marks the earlier check as out of date, and the member can run it again on the edited text.
 
 The Edit translation button is hidden when the translation exceeds 3,000 characters, the most a Slack text input holds ([plain-text input](https://docs.slack.dev/reference/block-kit/block-elements/plain-text-input-element)). The preview then suggests shortening the original instead.
 
@@ -284,7 +290,7 @@ The bot also receives a `message` event for the reply it just posted. That reply
 - **Syntax:** `/translate "Korean" "text of the reply"`. Accept straight and typographic quotes, since keyboards and clients may substitute them.
 - **Language:** the first argument names a configured customer language, by its English or Spanish name or its code. Normalize it to a code. For any other language or a malformed command, answer with usage help that lists the configured customer languages.
 - **Payload:** `channel_id`, `user_id`, `text`, `response_url` and `trigger_id`. Acknowledge within 3 seconds.
-- **Flow:** the command stands in for the modal, so its payload enters at step 14 and the flow continues at step 15 with no `thread_ts`. The preview goes through the command's `response_url`, which is ephemeral by default. It has the same four buttons, and Send posts at the top level of the channel.
+- **Flow:** the command stands in for the modal, so its payload enters at step 14 and the flow continues at step 15 with no `thread_ts`. The preview goes through the command's `response_url`, which is ephemeral by default. It has the same buttons, and Send posts at the top level of the channel.
 - **Boundary:** outside served channels, answer with an ephemeral notice and do nothing else.
 
 ## State, security and privacy
@@ -406,7 +412,7 @@ The points below are assumed in this spec and still need a decision from X3M, ex
 | Which channels are served | **Decided Nov 24, 2026:** the channels the bot has been added to. Federico adds it to the channels shared with Korean companies. No channel list in production; development and staging require one | Nothing left to decide |
 | Model choices | **Classifier decided Nov 23, 2026:** Lingua (`lingua-py`), inside the bot. **Confidence rule decided Nov 24, 2026:** the lead of the top language over the runner-up, starting at 0.7. **Translator decided Nov 28, 2026:** Gemini 3.8 Flash (`google/gemini-3.8-flash`) through OpenRouter for staging and production, replacing the Gemini 3.7 Flash confirmed on Nov 24, unless the Korean sample test changes it. Development uses the cheaper `mistralai/ministral-8b-2512` | Tune the 0.7 from a test on real messages. Federico is gathering 20 or more Korean messages written by native speakers and removes names and identifiers before they go to the translation provider |
 | Data leaving Slack | Customer text goes to the translation provider when a member asks. Detection is local | Confirm that customer agreements allow it, and choose a route with no training and low retention |
-| Approving unread text | The member approves, and can now edit, a translation they may not be able to read | Add a back-translation line to the preview, refreshed after each edit, at the cost of one more model call per change |
+| Approving unread text | **Decided Nov 28, 2026:** an optional **Verify translation** button in the reply preview. One click makes one model call and shows the reply translated back into the member's language. It never runs by itself and never blocks Send. After a failed or out-of-date check the member may still send, with a warning | Nothing left to decide |
 | Sent content | **Decided Nov 28, 2026:** the translation only. The member's original text is not added | Nothing left to decide |
 | Who administers languages | Workspace owners and admins, plus `APP_ADMINS` | Use `APP_ADMINS` alone if workspace admins should not control the bot |
 | Language limit | At most 20 languages | Raise it only after measuring classifier precision with a longer list |
