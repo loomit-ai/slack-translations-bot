@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import re
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,8 +52,20 @@ class RecordedRequest:
         return self._content_of("system")
 
     @property
-    def user_text(self) -> str:
+    def user_message(self) -> str:
+        """The whole user message, as the model gets it: markers, text and reminder."""
         return self._content_of("user")
+
+    @property
+    def user_text(self) -> str:
+        """The source text inside the markers. It ends at the last end marker, as the model is
+        told, so a text that forges markers comes back whole."""
+        message = self.user_message
+        opening = re.match(r"<<<BEGIN SOURCE TEXT (\w+)>>>\n", message)
+        if opening is None:
+            return message
+        end = message.rfind(f"\n<<<END SOURCE TEXT {opening.group(1)}>>>\n")
+        return message[opening.end() : end] if end != -1 else message
 
 
 Responder = Callable[[RecordedRequest], str]
