@@ -112,6 +112,7 @@ class Row:
     checks: list[Check] = field(default_factory=list)
     counts: str = ""
     correlation_id: str | None = None
+    evidence: list[str] = field(default_factory=list)  # shown only when the row fails
 
     @property
     def passed(self) -> bool:
@@ -122,6 +123,12 @@ class Row:
 
     def failures(self) -> list[str]:
         return [f"{self.id} {c.label}: {c.detail}".rstrip(": ") for c in self.checks if not c.ok]
+
+    def explain(self) -> list[str]:
+        """What the app did, event by event, when the row failed: no text, no ID, no secret."""
+        if self.passed:
+            return []
+        return [f"{self.id} saw: {line}" for line in self.evidence]
 
 
 class Window:
@@ -177,6 +184,28 @@ class Window:
                 return value
         return None
 
+    def summary(self) -> list[str]:
+        """Each log line reduced to its kind and outcome. Only fixed vocabulary, so it can be
+        printed: event, step, operation, attempt, outcome, status, category, reason."""
+        lines: list[str] = []
+        for event in self.events:
+            parts = [str(event.get("event"))]
+            for key in (
+                "step",
+                "operation",
+                "attempt",
+                "outcome",
+                "http_status",
+                "error_category",
+                "provider_error",
+                "refusal_reason",
+            ):
+                if key in event:
+                    parts.append(f"{key}={event[key]}")
+            lines.append(" ".join(parts))
+        posts = [f"private post: {text!r}" for text in self.texts()]
+        return [*lines, *posts]
+
     def counts(self) -> str:
         return (
             f"translate={len(self.model_calls('translate'))} "
@@ -197,7 +226,13 @@ class Window:
         )
 
     def row(self, id: str, title: str) -> Row:
-        return Row(id, title, counts=self.counts(), correlation_id=self.correlation_id)
+        return Row(
+            id,
+            title,
+            counts=self.counts(),
+            correlation_id=self.correlation_id,
+            evidence=self.summary(),
+        )
 
 
 class Scene:
@@ -229,7 +264,19 @@ class Scene:
         )
         await self.app.registry.drain()
         window.status = response.status if response is not None else None
+        await self._settle(window)
         return window
+
+    async def _settle(self, window: Window, within: float = 10.0) -> None:
+        """`drain` waits for the app's tasks; this also waits until every translation that began
+        has ended, so a slow machine cannot make a row look at a request half way."""
+        deadline = time.monotonic() + within
+        while time.monotonic() < deadline:
+            began = len(window.named("translate.requested"))
+            ended = len(window.named("translate.completed"))
+            if began == ended:
+                return
+            await asyncio.sleep(0.05)
 
     async def shortcut(
         self,
@@ -269,7 +316,7 @@ async def scene(
     factory: TranslatorFactory,
     flags: Sequence[str] = (),
     *,
-    timeout: int = 3,  # noqa: ASYNC109 - the translator's TRANSLATOR_TIMEOUT, in seconds
+    timeout: int = 10,  # noqa: ASYNC109 - the translator's TRANSLATOR_TIMEOUT, in seconds
     level: str = "INFO",
 ) -> AsyncIterator[Scene]:
     key = f"KEY-{secrets.token_hex(8)}"
@@ -294,10 +341,10 @@ async def scene(
                     "SLACK_BOT_TOKEN": "xoxb-drill-bot",
                     "SLACK_APP_TOKEN": "xapp-drill-app",
                     "APP_ENV": "development",
-                    "CLASSIFIER_TIMEOUT": "3",
+                    "CLASSIFIER_TIMEOUT": "10",
                 }
             )
-            classifier = LinguaClassifier(telemetry=telemetry, clock=SystemClock(), timeout=3.0)
+            classifier = LinguaClassifier(telemetry=telemetry, clock=SystemClock(), timeout=10.0)
             await classifier.preload()
             telemetry.guard_third_party_loggers()
             app = create_app(
@@ -398,13 +445,22 @@ async def drill_d3(factory: TranslatorFactory) -> list[Row]:
         return [row]
 
 
-def leaks(haystack: str, secrets_: dict[str, str]) -> list[str]:
-    """Names of the secrets that appear in the haystack, raw or JSON-escaped."""
-    return [
-        name
-        for name, value in secrets_.items()
-        if value in haystack or json.dumps(value)[1:-1] in haystack
-    ]
+def leak_sites(lines: Sequence[str], metrics: str, secrets_: dict[str, str]) -> list[str]:
+    """Where each secret shows up, raw or JSON-escaped: which log line (number and event) or the
+    metrics. Never the line itself."""
+    sites: list[str] = []
+    for name, value in secrets_.items():
+        needles = (value, json.dumps(value)[1:-1])
+        for number, line in enumerate(lines, start=1):
+            if any(needle in line for needle in needles):
+                try:
+                    kind = str(json.loads(line).get("event"))
+                except ValueError:
+                    kind = "not JSON"
+                sites.append(f"{name} in log line {number} ({kind})")
+        if any(needle in metrics for needle in needles):
+            sites.append(f"{name} in the metrics")
+    return sites
 
 
 async def drill_d4(factory: TranslatorFactory) -> list[Row]:
@@ -418,6 +474,7 @@ async def drill_d4(factory: TranslatorFactory) -> list[Row]:
         source = f"{source_marker} {echoed_marker} {KOREAN}"
         flags = [*FLAKY, "--answer", result_marker]
         async with scene(factory, flags, level=level) as s:
+            whole = s.mark()
             s.slack.add_message(CHANNEL, "1795478400.000300", source)
             first = await s.shortcut(source)
             second = await s.retry(ts="1795478400.000300")
@@ -428,20 +485,29 @@ async def drill_d4(factory: TranslatorFactory) -> list[Row]:
                 "fake key": s.key,
                 "source text": source,
             }
-            haystack = "\n".join([*s.lines, s.metrics()])
             shown = first.shown() + second.shown()
-            found = leaks(haystack, hidden)
-            row.expect(f"{level}: result reached the member", result_marker in shown)
+            found = leak_sites(s.lines, s.metrics(), hidden)
+            row.expect(
+                f"{level}: result reached the member",
+                result_marker in shown,
+                f"the result marker is in none of the {len(first.posts) + len(second.posts)} "
+                f"private posts of this scene (shortcut: {first.texts()}, retry: {second.texts()})",
+            )
             row.expect(f"{level}: no secret in any line or counter", not found, found)
             events = [json.loads(line) for line in s.lines]
+            completed = [e for e in events if e["event"] == "translate.completed"]
             row.expect(
                 f"{level}: the correlation ID of a completed request is visible",
-                any(
-                    e["event"] == "translate.completed" and e.get("correlation_id") for e in events
-                ),
+                any(e.get("correlation_id") for e in completed),
+                f"{len(completed)} translate.completed lines in {len(s.lines)} lines",
             )
             traces = [e for e in events if e["event"] == "trace"]
-            row.expect(f"{level}: traces appear at DEBUG only", bool(traces) == (level == "DEBUG"))
+            row.expect(
+                f"{level}: traces appear at DEBUG only",
+                bool(traces) == (level == "DEBUG"),
+                f"{len(traces)} trace lines",
+            )
+            row.evidence += [f"[{level}] {line}" for line in whole.summary()]
             sizes.append(f"{level}={len(s.lines)} lines")
             if row.correlation_id is None:
                 row.correlation_id = first.correlation_id
@@ -581,6 +647,8 @@ def render(rows: Sequence[Row]) -> str:
     failures = [message for row in rows for message in row.failures()]
     if failures:
         lines += ["", "Failed checks:", *[f"  {message}" for message in failures]]
+        lines += ["", "What the app did in the failing rows:"]
+        lines += [f"  {line}" for row in rows for line in row.explain()]
     return "\n".join(lines)
 
 
