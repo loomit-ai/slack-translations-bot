@@ -20,7 +20,6 @@ from slack_translator.domain.messages import PrivateMessage
 Status = Literal["translating", "error", "checking", "sending"]
 Gone = Literal["sent", "cancelled", "expired"]
 Notice = Literal[
-    "token_store_unavailable",
     "dialog_not_opened_reply",
     "dialog_not_opened_edit",
     "not_allowed",
@@ -58,10 +57,12 @@ class DraftPresenter(Protocol):
         thread_link: str | None,
         stale_note: bool = False,
         rejection: Rejection | None = None,
+        permission_unchecked: bool = False,
     ) -> PrivateMessage:
         """The card for the draft's current state: UI-24 when `ready`, with the verification
         area of decision 6, UI-23 when `failed`, UI-31 when `unknown`. `stale_note` adds UI-29's
-        note; `rejection` UI-32's sentence."""
+        note; `rejection` UI-32's sentence; `permission_unchecked` UI-29's notice when the
+        token store could not be read, worded for Send or for Send again."""
         ...
 
     def authorize(self, draft: Draft, link: str | None) -> PrivateMessage:

@@ -120,8 +120,8 @@ _ERROR_CATEGORY_OF_REFUSAL: Final[dict[str, ErrorCategory]] = {
     "email_domain": ErrorCategory.REFUSED_WORKSPACE,
     "unverified": ErrorCategory.REFUSED_WORKSPACE,
     "channel": ErrorCategory.REFUSED_CHANNEL,
-    # Someone else's draft (REQ-15): refused like an outsider, and counted.
-    "not_owner": ErrorCategory.REFUSED_WORKSPACE,
+    # Someone else's draft (REQ-15, CR-12): a verified member, so not ERR-01.
+    "not_owner": ErrorCategory.REFUSED_NOT_OWNER,
 }
 
 
@@ -275,6 +275,11 @@ class LogTelemetry:
             "translator_replies_total",
             "Sends of a reply in a member's name, by outcome (MET-12)",
             ["entry", "outcome", "edited", "verification"],
+            registry=reg,
+        )
+        self._drafts_open = Gauge(
+            "translator_drafts_open",
+            "Unsent drafts held in memory (MET-15)",
             registry=reg,
         )
         self._verifications = Counter(
@@ -613,6 +618,9 @@ class LogTelemetry:
 
     def tokens_stored(self, *, count: int) -> None:
         self._tokens_stored.set(max(count, 0))
+
+    def drafts_open(self, *, count: int) -> None:
+        self._drafts_open.set(max(count, 0))
 
     def token_changed(
         self,

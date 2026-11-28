@@ -252,6 +252,7 @@ class Application:
         while self.drafts is not None:
             await asyncio.sleep(DRAFT_SWEEP_INTERVAL)
             self.drafts.sweep()
+            self._telemetry.drafts_open(count=self.drafts.open_count())
 
     async def close(self) -> None:
         for closer in self._closers:

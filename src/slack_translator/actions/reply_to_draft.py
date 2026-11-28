@@ -327,6 +327,7 @@ class ReplyToDraft:
                 touched_at=self._clock.now(),
             )
             self._store.create(draft)
+            self._drafts_changed()
             self._trace_draft("created", submission.correlation_id)
             return Accepted(draft.draft_id, 1, first=True)
         return self._accept_edit(submission, metadata)
@@ -507,6 +508,7 @@ class ReplyToDraft:
     async def _cancel(self, click: DraftClick, draft: Draft) -> None:
         outcome = self._store.cancel(draft.draft_id, click.user_id)
         if outcome == "cancelled":
+            self._drafts_changed()
             self._trace_draft("cancelled", click.correlation_id)
             await self._remove_card(click.response_url)
             return
@@ -615,13 +617,11 @@ class ReplyToDraft:
         except TokenStoreUnavailable:
             self._trace("token_checked", click.correlation_id, "store_error")
             self._send_counted("store_error", draft)
-            await self._show_result(
-                draft,
-                self._presenter.notice("token_store_unavailable"),
-                click.response_url,
-                card_removed=False,
-                keep_card=True,
+            # The preview, or UI-31 after Send again, stays usable with the notice (UI-29).
+            message = self._presenter.preview(
+                draft, thread_link=await self._thread_link(draft), permission_unchecked=True
             )
+            await self._show_result(draft, message, click.response_url, card_removed=False)
             return
         if token is None:
             self._trace("token_checked", click.correlation_id, "absent")
@@ -650,6 +650,7 @@ class ReplyToDraft:
         if isinstance(outcome, Posted):
             self._trace("posted", click.correlation_id, "posted")
             self._store.finish(claimed.draft_id, "sent")
+            self._drafts_changed()
             self._send_counted("posted", claimed, message_ts=outcome.ts or None)
             link = (
                 await self._permalinks.permalink(claimed.channel, outcome.ts)
@@ -778,8 +779,12 @@ class ReplyToDraft:
 
         Outside a thread: replace the card through the address, else a new private message. In a
         thread: a new private message in the thread, else the address as a new message; then the
-        old card is removed unless it is gone already or must stay (`keep_card`).
+        old card is removed unless it is gone already. With `keep_card` the old card stays usable
+        everywhere and the message is a new one beside it (UI-37).
         """
+        if keep_card and not draft.preview_in_thread:
+            await self._ephemeral(draft.channel, draft.owner_id, message, None)
+            return
         if not draft.preview_in_thread:
             if url is not None and await self._via_url(url, message, "replace", None):
                 return
@@ -981,6 +986,10 @@ class ReplyToDraft:
             edited=draft.edited,
             channel_id=draft.channel,
         )
+
+    def _drafts_changed(self) -> None:
+        """MET-15 `translator_drafts_open` (CR-14), after every create and finish."""
+        self._telemetry.drafts_open(count=self._store.open_count())
 
     def _send_decided(self, outcome: str, click: DraftClick) -> None:
         self._trace("send_decided", click.correlation_id, outcome)

@@ -43,6 +43,7 @@ METRIC_FAMILIES = {
     "translator_token_store_total",
     "translator_oauth_total",
     "translator_tokens_stored",
+    "translator_drafts_open",
 }
 
 MOMENT = datetime(2026, 11, 24, 3, 4, 5, 678000, tzinfo=UTC)
@@ -161,6 +162,7 @@ EVERY_METHOD: list[Callable[[LogTelemetry], None]] = [
         operation="write", outcome="error", error_category="conflict_twice"
     ),
     lambda t: t.tokens_stored(count=3),
+    lambda t: t.drafts_open(count=2),
     lambda t: t.oauth_finished(outcome="stored", user_id="U0123ABCDE"),
     lambda t: t.oauth_finished(outcome="bad_state", user_id=None),
     lambda t: t.token_changed(outcome="deleted", reason="uninstalled", user_id=None),
@@ -262,6 +264,7 @@ def test_the_bot_being_removed_from_a_channel_is_logged_without_a_person_and_cou
         ("email_domain", "refused_workspace"),
         ("unverified", "refused_workspace"),
         ("channel", "refused_channel"),
+        ("not_owner", "refused_not_owner"),
     ],
 )
 def test_a_refusal_names_its_error_category_and_is_counted(reason: Any, category: str) -> None:
@@ -939,3 +942,11 @@ class TestOAuthFinished:
 
         [event] = r.events
         assert event["token_reason"] == "uninstalled" and "user_id" not in event
+
+
+def test_the_open_drafts_gauge_follows_the_last_report() -> None:
+    r = rig()
+    r.telemetry.drafts_open(count=3)
+    r.telemetry.drafts_open(count=1)
+    assert r.count("translator_drafts_open") == 1
+    assert r.lines == []

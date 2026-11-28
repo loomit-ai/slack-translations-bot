@@ -317,6 +317,10 @@ class Telemetry(Protocol):
         """MET-15 gauge: how many members have a stored token."""
         ...
 
+    def drafts_open(self, *, count: int) -> None:
+        """MET-15 gauge: unsent drafts in memory (CR-14)."""
+        ...
+
     def token_changed(
         self,
         *,

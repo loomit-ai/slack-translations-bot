@@ -67,10 +67,6 @@ REJECTIONS: Final[Mapping[str, str]] = {
 }
 OTHER_REJECTION: Final = "Slack rejected this reply. Check the destination before trying again."
 NOTICES: Final[Mapping[Notice, str]] = {
-    "token_store_unavailable": (
-        "We couldn’t check your permission to post. Your reply wasn’t sent. "
-        "Try Send again in a moment."
-    ),
     "dialog_not_opened_reply": "The dialog couldn’t open. Choose Reply again.",
     "dialog_not_opened_edit": "The dialog couldn’t open. Choose Edit original again.",
     "not_allowed": "",
@@ -123,6 +119,7 @@ class SlackDraftPresenter:
         thread_link: str | None,
         stale_note: bool = False,
         rejection: Rejection | None = None,
+        permission_unchecked: bool = False,
     ) -> PrivateMessage:
         card = _Card()
         if draft.state == "failed":
@@ -153,6 +150,8 @@ class SlackDraftPresenter:
             card.line(STALE_NOTE, plain=True)
         if rejection is not None:
             card.line(_rejection_text(rejection), plain=True)
+        if permission_unchecked:
+            card.line(_permission_unchecked(draft), plain=True)
         self._destination(card, draft, thread_link)
         card.line(f"Posting as <@{draft.owner_id}>", block_id="preview_sender")
         card.text("preview_original", "Your original", draft.source_text)
@@ -379,6 +378,17 @@ class SlackDraftPresenter:
 
 
 _UNKNOWN: Final = "It may have been sent, check the thread."
+PERMISSION_UNCHECKED: Final = (
+    "We couldn’t check your permission to post. Wait a moment, then choose Send on your preview."
+)
+PERMISSION_UNCHECKED_AGAIN: Final = (
+    "We couldn’t check your permission to post. Check the thread first. If your reply is "
+    "missing, choose Send again."
+)
+PERMISSION_UNCHECKED_AGAIN_TOP: Final = (
+    "We couldn’t check your permission to post. Check the channel first. If your message is "
+    "missing, choose Send again."
+)
 SAVE_FAILED: Final = (
     "We couldn’t save your authorization. Your message is still a draft. "
     "Choose Authorize to try again or Cancel to discard it."
@@ -484,6 +494,16 @@ def _single(sentence: str) -> PrivateMessage:
         text=sentence,
         blocks=[{"type": "section", "text": {"type": "plain_text", "text": sentence}}],
     )
+
+
+def _permission_unchecked(draft: Draft) -> str:
+    """UI-29 and UI-31: the token store could not be read. After an unclear send the reply may
+    already be there, so the sentence never claims it was not sent."""
+    if draft.state != "unknown":
+        return PERMISSION_UNCHECKED
+    if draft.entry == "command":
+        return PERMISSION_UNCHECKED_AGAIN_TOP
+    return PERMISSION_UNCHECKED_AGAIN
 
 
 def _rejection_text(rejection: Rejection) -> str:

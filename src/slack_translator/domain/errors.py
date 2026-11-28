@@ -37,6 +37,8 @@ class ErrorCategory(StrEnum):
     CONFIG_INVALID = "config_invalid"  # ERR-08
     INTERNAL = "internal"  # ERR-09
     INPUT_TOO_LONG = "input_too_long"  # ERR-10, reserved (AQ-04)
+    # A verified member clicking someone else's draft: the case that points to tampering (CR-12)
+    REFUSED_NOT_OWNER = "refused_not_owner"  # ERR-21
 
 
 class ModelErrorCategory(StrEnum):

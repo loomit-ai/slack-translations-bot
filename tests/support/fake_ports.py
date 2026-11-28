@@ -162,6 +162,9 @@ class RecordingTelemetry:
     def tokens_stored(self, **fields: Any) -> None:
         self._record("tokens_stored", **fields)
 
+    def drafts_open(self, **fields: Any) -> None:
+        self._record("drafts_open", **fields)
+
     def token_changed(self, **fields: Any) -> None:
         self._record("token_changed", **fields)
 

@@ -600,17 +600,43 @@ async def test_after_authorization_of_a_gone_draft_shows_nothing() -> None:
     assert r.responder.shown == []
 
 
-async def test_a_token_store_that_is_down_is_a_private_error_and_the_draft_stays() -> None:
+async def test_a_token_store_that_is_down_keeps_a_usable_preview_with_the_notice() -> None:
     r = rig()
     r.tokens.fail_get = True
-    await previewed(r)
+    await previewed(r, in_thread=False)
     r.responder.shown.clear()
 
     await r.action.click(click("send"))
 
     assert r.poster.posts == []
-    assert "Your reply wasn’t sent." in r.responder.shown[0].text
+    assert r.responder.routes() == [("url", "replace")]
+    card = r.responder.shown[0]
+    assert (
+        "We couldn’t check your permission to post. Wait a moment, then choose Send on your "
+        "preview."
+    ) in card.text
+    assert card.blocks[-1]["elements"][0]["action_id"] == "draft_send"
     assert r.telemetry.named("reply_send")[0].fields["outcome"] == "store_error"
+
+
+async def test_a_token_store_that_is_down_on_send_again_never_claims_it_was_not_sent() -> None:
+    r = rig()
+    r.poster.outcomes = [Unknown()]
+    await previewed(r)
+    await r.action.click(click("send"))
+    r.tokens.fail_get = True
+
+    await r.action.click(click("send_again"))
+
+    card = last_card(r)
+    assert card.text.startswith("It may have been sent, check the thread.")
+    assert (
+        "We couldn’t check your permission to post. Check the thread first. If your reply is "
+        "missing, choose Send again."
+    ) in card.text
+    assert "wasn’t sent" not in card.text
+    assert card.blocks[-1]["elements"][0]["action_id"] == "draft_send_again"
+    assert len(r.poster.posts) == 1
 
 
 async def test_no_token_store_at_all_is_the_same_private_error() -> None:
@@ -863,3 +889,27 @@ async def test_a_failed_token_save_for_a_gone_draft_shows_nothing() -> None:
     r = rig()
     await r.action.after_save_failure(DRAFT_ID)
     assert r.responder.shown == []
+
+
+async def test_a_dialog_that_cannot_open_outside_a_thread_leaves_the_preview_in_place() -> None:
+    r = rig()
+    await previewed(r, in_thread=False)
+    r.responder.shown.clear()
+    r.responder.fail_modal = True
+
+    await r.action.click(click("edit_source"))
+
+    assert r.responder.routes() == [("ephemeral", None)]
+    assert r.responder.shown[0].text == "The dialog couldn’t open. Choose Edit original again."
+
+
+async def test_the_open_drafts_gauge_is_reported_on_create_send_and_cancel() -> None:
+    r = rig()
+    await previewed(r)
+    await r.action.click(click("send"))
+    result = await r.action.submit(submission())
+    assert isinstance(result, Accepted)
+    await r.action.click(click("cancel", draft_id=result.draft_id))
+
+    counts = [e.fields["count"] for e in r.telemetry.named("drafts_open")]
+    assert counts == [1, 0, 1, 0]
