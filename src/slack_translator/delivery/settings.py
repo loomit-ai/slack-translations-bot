@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     tokens_uri: str | None = None
     # CFG-23: required with an S3 address
     kms_key_id: Annotated[str | None, Field(min_length=1)] = None
+    # CFG-18 to CFG-21: one-time authorization. All four plus TOKENS_URI, or none.
+    slack_client_id: Annotated[str | None, Field(min_length=1)] = None
+    slack_client_secret: SecretStr | None = None
+    oauth_redirect_url: str | None = None
+    oauth_state_secret: SecretStr | None = None
 
     @classmethod
     def settings_customise_sources(
@@ -185,6 +190,45 @@ class Settings(BaseSettings):
                 raise ValueError("must look like file:///absolute/path")
             return value
         raise ValueError("must be s3://bucket/key or file:///absolute/path")
+
+    @field_validator("oauth_redirect_url")
+    @classmethod
+    def _redirect_is_https_without_query(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
+            raise ValueError("must be an https address without a query or fragment")
+        if not parts.path.startswith("/") or parts.path == "/":
+            raise ValueError("must have a path, where the callback is served")
+        return value
+
+    @field_validator("slack_client_secret")
+    @classmethod
+    def _client_secret_is_not_blank(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not value.get_secret_value().strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("oauth_state_secret")
+    @classmethod
+    def _state_secret_is_long_enough(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError("must be at least 32 characters")
+        return value
+
+    @model_validator(mode="after")
+    def _authorization_is_all_or_none(self) -> Self:
+        parts = {
+            "SLACK_CLIENT_ID": self.slack_client_id,
+            "SLACK_CLIENT_SECRET": self.slack_client_secret,
+            "OAUTH_REDIRECT_URL": self.oauth_redirect_url,
+            "OAUTH_STATE_SECRET": self.oauth_state_secret,
+        }
+        given = [key for key, value in parts.items() if value is not None]
+        if given and (len(given) != len(parts) or self.tokens_uri is None):
+            raise ValueError("authorization needs " + ", ".join(parts) + " and TOKENS_URI")
+        return self
 
     @model_validator(mode="after")
     def _s3_needs_its_key(self) -> Self:

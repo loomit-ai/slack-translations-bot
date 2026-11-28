@@ -1,6 +1,6 @@
 """ADR-002 · One small web server from day one: /healthz, /readyz and /metrics."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 
 from aiohttp import web
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
@@ -28,7 +28,9 @@ class Readiness:
 
 
 def build_health_app(
-    readiness: Readiness, registry: CollectorRegistry | None = None
+    readiness: Readiness,
+    registry: CollectorRegistry | None = None,
+    extra_routes: Sequence[web.RouteDef] = (),
 ) -> web.Application:
     async def healthz(_: web.Request) -> web.Response:
         return web.Response(text="ok")
@@ -44,6 +46,11 @@ def build_health_app(
 
     app = web.Application()
     app.add_routes(
-        [web.get("/healthz", healthz), web.get("/readyz", readyz), web.get("/metrics", metrics)]
+        [
+            web.get("/healthz", healthz),
+            web.get("/readyz", readyz),
+            web.get("/metrics", metrics),
+            *extra_routes,
+        ]
     )
     return app

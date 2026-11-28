@@ -165,6 +165,9 @@ class RecordingTelemetry:
     def token_changed(self, **fields: Any) -> None:
         self._record("token_changed", **fields)
 
+    def oauth_finished(self, **fields: Any) -> None:
+        self._record("oauth_finished", **fields)
+
     def reply_previewed(self, **fields: Any) -> None:
         self._record("reply_previewed", **fields)
 

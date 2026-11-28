@@ -41,6 +41,7 @@ METRIC_FAMILIES = {
     "translator_ack_seconds_count",
     "translator_channel_changes_total",
     "translator_token_store_total",
+    "translator_oauth_total",
     "translator_tokens_stored",
 }
 
@@ -160,6 +161,9 @@ EVERY_METHOD: list[Callable[[LogTelemetry], None]] = [
         operation="write", outcome="error", error_category="conflict_twice"
     ),
     lambda t: t.tokens_stored(count=3),
+    lambda t: t.oauth_finished(outcome="stored", user_id="U0123ABCDE"),
+    lambda t: t.oauth_finished(outcome="bad_state", user_id=None),
+    lambda t: t.token_changed(outcome="deleted", reason="uninstalled", user_id=None),
     lambda t: t.token_changed(outcome="stored", reason="authorized", user_id="U0123ABCDE"),
     lambda t: t.token_changed(outcome="deleted", reason="refused_on_send", user_id="U0123ABCDE"),
 ]  # fmt: skip
@@ -894,3 +898,44 @@ def test_reply_trace_steps_take_only_their_own_outcomes() -> None:
     assert r.events[0]["entry"] == "reply"
     with pytest.raises(ValueError, match="outcome"):
         r.telemetry.trace("verified", outcome="claimed")
+
+
+class TestOAuthFinished:
+    def test_a_stored_authorization_is_info_and_names_the_member(self) -> None:
+        r = rig()
+
+        r.telemetry.oauth_finished(outcome="stored", user_id="U0123ABCDE")
+
+        [event] = r.events
+        assert (event["event"], event["level"]) == ("oauth.finished", "INFO")
+        assert (event["outcome"], event["user_id"]) == ("stored", "U0123ABCDE")
+        assert r.count("translator_oauth_total", outcome="stored") == 1
+
+    def test_a_refusal_is_a_warning_and_a_bad_state_names_nobody(self) -> None:
+        r = rig()
+
+        r.telemetry.oauth_finished(outcome="bad_state", user_id=None)
+        r.telemetry.oauth_finished(outcome="user_mismatch", user_id="U0123ABCDE")
+
+        assert [e["level"] for e in r.events] == ["WARNING", "WARNING"]
+        assert "user_id" not in r.events[0]
+        assert r.count("translator_oauth_total", outcome="bad_state") == 1
+        assert r.count("translator_oauth_total", outcome="user_mismatch") == 1
+
+    def test_an_unknown_outcome_is_counted_as_unknown_and_never_logged_raw(self) -> None:
+        r = rig()
+        outcome: Any = "xoxp-secret"
+
+        r.telemetry.oauth_finished(outcome=outcome, user_id="not an id")
+
+        assert r.count("translator_oauth_total", outcome="unknown") == 1
+        assert "xoxp" not in "".join(r.lines) and "outcome" not in r.events[0]
+        assert "user_id" not in r.events[0]
+
+    def test_an_uninstall_has_no_member(self) -> None:
+        r = rig()
+
+        r.telemetry.token_changed(outcome="deleted", reason="uninstalled", user_id=None)
+
+        [event] = r.events
+        assert event["token_reason"] == "uninstalled" and "user_id" not in event

@@ -26,6 +26,29 @@ All configuration comes from environment variables. `.env.example` lists every k
 the Architecture contract explains each one. A rejected value stops the process with exit code 1
 and a list of key names. Values are never printed.
 
+## Let members post replies in their own name (0.3)
+
+Posting needs each member to allow it once. The bot sends them to Slack's authorization page with a
+link that is signed, bound to that member and one reply, and valid for ten minutes. Slack sends the
+member's browser back to the bot's callback, which stores the token and shows a fixed page.
+
+Set all of `TOKENS_URI`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `OAUTH_REDIRECT_URL` and
+`OAUTH_STATE_SECRET` (see `.env.example`), or none of them. Tokens are kept in one object:
+
+- **Development:** `TOKENS_URI=file:///absolute/path/tokens.json`. The file is owner-only, not
+  encrypted, and must be outside the repository or ignored by git.
+- **Staging and production:** `TOKENS_URI=s3://bucket/key` and `KMS_KEY_ID`. The object is written
+  with SSE-KMS and conditional writes. The bot's role needs `s3:GetObject` and `s3:PutObject` on the
+  object, `s3:ListBucket` on its prefix, and `kms:Decrypt` and `kms:GenerateDataKey` on the key.
+
+The callback address must be HTTPS and reachable by the member's browser. In development, put a
+local TLS proxy in front of the bot, for example
+`caddy reverse-proxy --from https://localhost:8443 --to http://localhost:8000`.
+The Slack app needs the user scope `chat:write`, that redirect address, and the events
+`tokens_revoked` and `app_uninstalled`; adding them means reinstalling the app. Tokens are deleted
+when a member withdraws the permission or the app is removed, and a token that fails a check is
+revoked at once. If the store cannot be read the bot still starts and still translates.
+
 ## Run the live-run drill
 
 ```sh

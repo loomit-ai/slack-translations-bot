@@ -59,6 +59,18 @@ THIRD_PARTY_LOGGERS: Final = ("slack_bolt", "slack_sdk", "aiohttp", "httpx", "ht
 
 _LEVELS: Final = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 
+_OAUTH_OUTCOMES: Final = frozenset(
+    {
+        "stored",
+        "cancelled",
+        "bad_state",
+        "user_mismatch",
+        "team_mismatch",
+        "not_member",
+        "exchange_failed",
+        "store_failed",
+    }
+)
 _TOKEN_REASONS: Final = frozenset(
     {"authorized", "revoked", "uninstalled", "refused_on_send", "not_member"}
 )
@@ -239,6 +251,12 @@ class LogTelemetry:
             "translator_channel_changes_total",
             "The bot being added to or removed from a channel",
             ["change"],
+            registry=reg,
+        )
+        self._oauth = Counter(
+            "translator_oauth_total",
+            "Authorization callbacks that ended, by outcome",
+            ["outcome"],
             registry=reg,
         )
         self._token_store = Counter(
@@ -601,13 +619,37 @@ class LogTelemetry:
         *,
         outcome: Literal["stored", "deleted"],
         reason: Literal["authorized", "revoked", "uninstalled", "refused_on_send", "not_member"],
-        user_id: str,
+        user_id: str | None,
     ) -> None:
         self._emit(
             "token.changed",
             "INFO",
             outcome=outcome if outcome in ("stored", "deleted") else None,
             token_reason=reason if reason in _TOKEN_REASONS else None,
+            user_id=_identifier(user_id),
+        )
+
+    def oauth_finished(
+        self,
+        *,
+        outcome: Literal[
+            "stored",
+            "cancelled",
+            "bad_state",
+            "user_mismatch",
+            "team_mismatch",
+            "not_member",
+            "exchange_failed",
+            "store_failed",
+        ],
+        user_id: str | None,
+    ) -> None:
+        known = outcome in _OAUTH_OUTCOMES
+        self._oauth.labels(outcome if known else "unknown").inc()
+        self._emit(
+            "oauth.finished",
+            "INFO" if outcome in ("stored", "cancelled") else "WARNING",
+            outcome=outcome if known else None,
             user_id=_identifier(user_id),
         )
 

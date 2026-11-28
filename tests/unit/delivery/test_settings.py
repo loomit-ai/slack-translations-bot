@@ -313,3 +313,54 @@ class TestTokensUri:
 
     def test_a_blank_kms_key_counts_as_unset(self) -> None:
         assert build(KMS_KEY_ID="").kms_key_id is None
+
+
+OAUTH_KEYS = {
+    "SLACK_CLIENT_ID": "123.456",
+    "SLACK_CLIENT_SECRET": "client-secret-value",
+    "OAUTH_REDIRECT_URL": "https://localhost:8443/slack/oauth/callback",
+    "OAUTH_STATE_SECRET": "s" * 40,
+    "TOKENS_URI": "file:///var/tmp/slack-tokens.json",
+}
+
+
+class TestAuthorizationSettings:
+    def test_all_five_together_are_accepted(self) -> None:
+        settings = build(**OAUTH_KEYS)
+        assert settings.slack_client_id == "123.456"
+        assert settings.oauth_redirect_url == OAUTH_KEYS["OAUTH_REDIRECT_URL"]
+        assert settings.slack_client_secret is not None
+        assert settings.slack_client_secret.get_secret_value() == "client-secret-value"
+
+    def test_none_of_them_is_accepted(self) -> None:
+        settings = build()
+        assert settings.slack_client_id is None and settings.oauth_state_secret is None
+
+    @pytest.mark.parametrize("missing", list(OAUTH_KEYS))
+    def test_any_one_missing_is_rejected(self, missing: str) -> None:
+        keys = {k: v for k, v in OAUTH_KEYS.items() if k != missing}
+        assert rejected_keys(**keys) == ["SETTINGS"]
+
+    def test_a_blank_value_counts_as_missing(self) -> None:
+        assert rejected_keys(**{**OAUTH_KEYS, "SLACK_CLIENT_SECRET": "   "}) == ["SETTINGS"]
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("OAUTH_REDIRECT_URL", "http://localhost:8443/slack/oauth/callback"),
+            ("OAUTH_REDIRECT_URL", "https://localhost:8443"),
+            ("OAUTH_REDIRECT_URL", "https://localhost:8443/"),
+            ("OAUTH_REDIRECT_URL", "https://localhost:8443/cb?x=1"),
+            ("OAUTH_REDIRECT_URL", "https://localhost:8443/cb#frag"),
+            ("OAUTH_REDIRECT_URL", "localhost/cb"),
+            ("OAUTH_STATE_SECRET", "short"),
+            ("OAUTH_STATE_SECRET", "s" * 31),
+        ],
+    )
+    def test_a_bad_value_names_its_key(self, key: str, value: str) -> None:
+        assert rejected_keys(**{**OAUTH_KEYS, key: value}) == [key]
+
+    def test_the_secrets_never_show_in_the_settings_text(self) -> None:
+        settings = build(**OAUTH_KEYS)
+        text = f"{settings!r} {settings}"
+        assert "client-secret-value" not in text and "s" * 40 not in text

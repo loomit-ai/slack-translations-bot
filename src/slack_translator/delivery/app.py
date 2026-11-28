@@ -9,9 +9,10 @@ receiving, gives in-flight work 10 seconds, and exits 0.
 import asyncio
 import contextlib
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
@@ -21,6 +22,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from slack_translator.actions.classify_message import ClassifyMessage, IntakePolicy
+from slack_translator.actions.complete_authorization import CompleteAuthorization
 from slack_translator.actions.send_offers import SendOffers
 from slack_translator.actions.translate_message import (
     HomeWorkspace,
@@ -30,10 +32,12 @@ from slack_translator.actions.translate_message import (
 from slack_translator.delivery import adapters
 from slack_translator.delivery.background import TaskRegistry
 from slack_translator.delivery.http.health import Readiness, build_health_app
-from slack_translator.delivery.listeners import register_all
+from slack_translator.delivery.http.oauth import oauth_routes
+from slack_translator.delivery.listeners import register_all, token_events
 from slack_translator.delivery.listeners.context import ListenerContext
 from slack_translator.delivery.settings import Settings
 from slack_translator.delivery.views.presenter import SlackReadPresenter
+from slack_translator.domain.authorization import AuthorizationLinks
 from slack_translator.domain.boundary import channel_is_allowed
 from slack_translator.domain.ports import (
     Clock,
@@ -44,8 +48,10 @@ from slack_translator.domain.ports import (
     Translator,
     UserTokenStore,
 )
+from slack_translator.infrastructure.authorization_links import SignedAuthorizationLinks
 from slack_translator.infrastructure.dedupe import DuplicateGuard
 from slack_translator.infrastructure.slack_gateway import SlackGateway
+from slack_translator.infrastructure.slack_oauth import SlackOAuth
 from slack_translator.infrastructure.system_clock import SystemClock
 from slack_translator.infrastructure.telemetry import LogTelemetry
 
@@ -125,9 +131,15 @@ class Application:
         closers: list[Callable[[], Awaitable[None]]],
         log_guard: Callable[[], None],
         tokens: UserTokenStore | None = None,
+        authorization_links: AuthorizationLinks | None = None,
+        complete_authorization: CompleteAuthorization | None = None,
+        extra_routes: Sequence[web.RouteDef] = (),
     ) -> None:
         self.settings = settings
         self.tokens = tokens
+        self.authorization_links = authorization_links
+        self.complete_authorization = complete_authorization
+        self.extra_routes = tuple(extra_routes)
         self.bolt = bolt
         self.registry = registry
         self.readiness = readiness
@@ -197,7 +209,10 @@ class Application:
         self._log_guard()
         await self.prepare()
         registry = getattr(self._telemetry, "registry", None)
-        runner = web.AppRunner(build_health_app(self.readiness, registry))
+        # No access log: the callback's query string carries the code and the state (REQ-18).
+        runner = web.AppRunner(
+            build_health_app(self.readiness, registry, self.extra_routes), access_log=None
+        )
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", self.settings.port).start()
         handler = AsyncSocketModeHandler(
@@ -330,6 +345,35 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     async def on_error(error: Exception) -> None:
         telemetry.internal_error(exception_type=type(error).__name__, correlation_id=None)
 
+    links: SignedAuthorizationLinks | None = None
+    complete: CompleteAuthorization | None = None
+    oauth_paths: list[web.RouteDef] = []
+    if tokens is not None and settings.slack_client_id is not None:
+        assert settings.slack_client_secret is not None and settings.oauth_redirect_url
+        assert settings.oauth_state_secret is not None
+        links = SignedAuthorizationLinks(
+            client_id=settings.slack_client_id,
+            redirect_url=settings.oauth_redirect_url,
+            state_secret=settings.oauth_state_secret,
+            clock=clock,
+            team_id=lambda: home.team_id,
+        )
+        complete = CompleteAuthorization(
+            links=links,
+            slack=SlackOAuth(
+                client_id=settings.slack_client_id,
+                client_secret=settings.slack_client_secret,
+                redirect_url=settings.oauth_redirect_url,
+                api_base_url=overrides.slack_api_base_url,
+            ),
+            tokens=tokens,
+            directory=gateway,
+            home=home,
+            allowed_domains=settings.member_email_domains,
+            telemetry=telemetry,
+        )
+        oauth_paths = oauth_routes(complete, urlsplit(settings.oauth_redirect_url).path)
+
     listener_names = register_all(
         bolt,
         ListenerContext(
@@ -343,6 +387,9 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
             clock=clock,
         ),
     )
+    if tokens is not None:
+        token_events.register(bolt, tokens=tokens, telemetry=telemetry)
+        listener_names = (*listener_names, token_events.REVOKED, token_events.UNINSTALLED)
     log_guard = overrides.log_guard or _log_guard_of(telemetry)
     preloads: list[Callable[[], Awaitable[None]]] = []
     if isinstance(classifier, _Preloadable):
@@ -366,4 +413,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         closers,
         log_guard,
         tokens,
+        links,
+        complete,
+        oauth_paths,
     )

@@ -322,9 +322,28 @@ class Telemetry(Protocol):
         *,
         outcome: Literal["stored", "deleted"],
         reason: Literal["authorized", "revoked", "uninstalled", "refused_on_send", "not_member"],
-        user_id: str,
+        user_id: str | None,
     ) -> None:
-        """The `token.changed` line. The caller says why; the store does not know."""
+        """The `token.changed` line. The caller says why; the store does not know. `user_id` is
+        None when every token went at once (`uninstalled`)."""
+        ...
+
+    def oauth_finished(
+        self,
+        *,
+        outcome: Literal[
+            "stored",
+            "cancelled",
+            "bad_state",
+            "user_mismatch",
+            "team_mismatch",
+            "not_member",
+            "exchange_failed",
+            "store_failed",
+        ],
+        user_id: str | None,
+    ) -> None:
+        """MET-13 and the `oauth.finished` line. `user_id` only when the state verified."""
         ...
 
     def reply_previewed(

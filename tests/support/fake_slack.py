@@ -13,7 +13,7 @@ from typing import Any, Literal
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-CallKind = Literal["read", "private_write", "public_write"]
+CallKind = Literal["read", "private_write", "public_write", "oauth"]
 
 READ_METHODS = frozenset(
     {
@@ -27,6 +27,7 @@ READ_METHODS = frozenset(
     }
 )
 PRIVATE_WRITE_METHODS = frozenset({"chat.postEphemeral", "views.open"})
+OAUTH_METHODS = frozenset({"oauth.v2.access", "auth.revoke"})
 RESPONSE_URL = "response_url"
 
 HOME_TEAM = "T0HOME"
@@ -61,6 +62,9 @@ class FakeSlackServer:
         self.members: dict[str, list[str]] = {}
         self.team_id = HOME_TEAM
         self.scopes: str | None = DEFAULT_SCOPES
+        self.oauth_codes: dict[str, dict[str, Any]] = {}
+        self.revoked_tokens: list[str] = []
+        self.oauth_basic_auth: list[str] = []
         self._faults: dict[str, list[_Fault]] = {}
         self._holds: dict[str, asyncio.Event] = {}
         self._server: TestServer | None = None
@@ -114,6 +118,32 @@ class FakeSlackServer:
     def remove_message(self, channel: str, ts: str) -> None:
         self.messages.pop((channel, ts), None)
 
+    def grant(
+        self,
+        code: str,
+        *,
+        user: str = "U0MEMBER",
+        team: str = HOME_TEAM,
+        token: str = "xoxp-granted-token",
+        token_type: str = "user",
+        scope: str = "chat:write",
+    ) -> None:
+        """Make `oauth.v2.access` accept `code` and answer the way Slack does for a user scope."""
+        self.oauth_codes[code] = {
+            "ok": True,
+            "app_id": "A0APP",
+            "authed_user": {
+                "id": user,
+                "scope": scope,
+                "access_token": token,
+                "token_type": token_type,
+            },
+            "team": {"id": team, "name": "X3M"},
+        }
+
+    def oauth_calls(self) -> list[RecordedCall]:
+        return self.calls_of_kind("oauth")
+
     def add_channel(self, channel: str, is_member: bool = True) -> None:
         self.channels[channel] = {"id": channel, "is_member": is_member}
 
@@ -156,11 +186,18 @@ class FakeSlackServer:
             if method in READ_METHODS
             else "private_write"
             if method in PRIVATE_WRITE_METHODS
+            else "oauth"
+            if method in OAUTH_METHODS
             else "public_write"
         )
         self.calls.append(RecordedCall(method, kind, payload))
         if self.timeline is not None:
             self.timeline.append(f"slack:{method}")
+        if method == "oauth.v2.access":
+            self.oauth_basic_auth.append(request.headers.get("Authorization", ""))
+        if method == "auth.revoke":
+            bearer = request.headers.get("Authorization", "").removeprefix("Bearer ")
+            self.revoked_tokens.append(bearer)
 
         if method in self._holds:
             await self._holds[method].wait()
@@ -238,6 +275,12 @@ class FakeSlackServer:
             }
         if method in ("conversations.history", "conversations.replies"):
             return self._messages(method, payload)
+        if method == "oauth.v2.access":
+            return self.oauth_codes.get(
+                str(payload.get("code")), {"ok": False, "error": "bad_code"}
+            )
+        if method == "auth.revoke":
+            return {"ok": True, "revoked": True}
         return {"ok": True}
 
     def _messages(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
