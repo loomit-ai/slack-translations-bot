@@ -15,7 +15,6 @@ Exit code 0 on success, 1 when the translation failed, 2 when something you can 
 import argparse
 import asyncio
 import sys
-from pathlib import Path
 
 from translation_lab import (
     Lab,
@@ -23,7 +22,8 @@ from translation_lab import (
     Profile,
     ProfileError,
     diagnose,
-    load_profile,
+    env_paths,
+    load_profile_layers,
     use_utf8_output,
     validate_target,
 )
@@ -33,7 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="translate_one.py", description="Translate one message outside Slack (US-13)."
     )
-    parser.add_argument("--env", required=True, type=Path, help="env file with the model settings")
+    parser.add_argument(
+        "--env",
+        required=True,
+        action="append",
+        help="env file with the model settings; repeat or use commas to stack files (later wins)",
+    )
     parser.add_argument(
         "--target", "-t", help="target language code (default: the reading language)"
     )
@@ -88,7 +93,7 @@ async def run_diagnosis(profile: Profile) -> int:
 
 
 async def run(arguments: argparse.Namespace) -> int:
-    profile = load_profile(arguments.env)
+    profile = load_profile_layers(env_paths(arguments.env))
     if arguments.diagnose:
         return await run_diagnosis(profile)
     target = validate_target(arguments.target or profile.settings.read_language)

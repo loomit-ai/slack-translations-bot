@@ -68,6 +68,10 @@ RESULT_COLUMNS: Final = (
     "endpoint",
     "prompt_tokens",
     "completion_tokens",
+    "case_id",
+    "category",
+    "verdict",
+    "verdict_reason",
     "rating",
     "notes",
 )
@@ -95,8 +99,21 @@ class ProfileError(Exception):
     """
 
 
+def _env_value(raw: str) -> str:
+    """A quoted value is what sits between its quotes; in an unquoted one, ` #` starts a comment."""
+    value = raw.strip()
+    if value and value[0] in "\"'":
+        end = value.find(value[0], 1)
+        if end != -1:
+            return value[1:end]
+        return value
+    comment = re.search(r"\s#", value)
+    return value[: comment.start()].rstrip() if comment else value
+
+
 def read_env_file(path: Path) -> dict[str, str]:
-    """`KEY=VALUE` lines. Comments, blank lines, `export` and surrounding quotes are handled."""
+    """`KEY=VALUE` lines. Comments, blank lines, `export`, quotes and a trailing ` # comment`
+    after an unquoted value are handled."""
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
@@ -108,11 +125,13 @@ def read_env_file(path: Path) -> dict[str, str]:
             continue
         key, _, value = line.partition("=")
         key = key.strip().removeprefix("export ").strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        values[key] = value
+        values[key] = _env_value(value)
     return values
+
+
+def env_paths(given: Sequence[str]) -> list[Path]:
+    """The env files named on the command line: repeated flags or comma-separated, in order."""
+    return [Path(part.strip()) for item in given for part in item.split(",") if part.strip()]
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,14 +148,26 @@ class Profile:
         return urlsplit(self.settings.translator_base_url).hostname or "unknown"
 
 
-def load_profile(path: Path) -> Profile:
-    values = {**read_env_file(path), **_PLACEHOLDERS}
+def load_profile_layers(paths: Sequence[Path]) -> Profile:
+    """Settings from several env files; a later file overrides an earlier one key by key.
+
+    A base file can hold the key and a small overlay can switch only the model, so no secret is
+    copied. The profile is named after the last file.
+    """
+    values: dict[str, str] = {}
+    for path in paths:
+        values.update(read_env_file(path))
     try:
-        settings = Settings.from_environ(values)
+        settings = Settings.from_environ({**values, **_PLACEHOLDERS})
     except ValidationError as error:
         names = ", ".join(invalid_keys(error))
-        raise ProfileError(f"missing or invalid settings in {path.name}: {names}") from None
-    return Profile(name=path.stem, settings=settings)
+        files = ", ".join(path.name for path in paths)
+        raise ProfileError(f"missing or invalid settings in {files}: {names}") from None
+    return Profile(name=paths[-1].stem, settings=settings)
+
+
+def load_profile(path: Path) -> Profile:
+    return load_profile_layers([path])
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +288,10 @@ class Outcome:
     decision: str = ""
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    case_id: str = ""
+    category: str = ""
+    verdict: str = ""  # `pass`, `fail` or `error` when the rule of translation_cases was applied
+    verdict_reason: str = ""
     rating: str = ""
     notes: str = ""
 
@@ -299,6 +334,10 @@ def write_results(path: Path, outcomes: Sequence[Outcome], profile: Profile) -> 
                 profile.host,
                 "" if outcome.prompt_tokens is None else outcome.prompt_tokens,
                 "" if outcome.completion_tokens is None else outcome.completion_tokens,
+                outcome.case_id,
+                outcome.category,
+                outcome.verdict,
+                outcome.verdict_reason,
                 outcome.rating,
                 outcome.notes,
             ]
@@ -392,6 +431,18 @@ class Lab:
             prompt_tokens=record.prompt_tokens if record else None,
             completion_tokens=record.completion_tokens if record else None,
         )
+
+    async def language_of(self, text: str) -> tuple[str | None, float | None]:
+        """The language Lingua reads in a text and its lead, or `None` when it cannot say."""
+        if self._classifier is None or letter_count(clean_for_detection(text)) < MIN_LETTERS:
+            return None, None
+        try:
+            detection = await self._classifier.detect(clean_for_detection(text), _ALL_LANGUAGES)
+        except ModelError:
+            return None, None
+        if detection.language == "other":
+            return None, None
+        return detection.language, detection.confidence
 
     async def _detect(self, text: str) -> tuple[str | None, str | None, float | None, str]:
         if self._classifier is None:

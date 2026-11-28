@@ -63,6 +63,77 @@ class TestEnvFile:
             lab.read_env_file(tmp_path / "nope.env")
 
 
+class TestEnvFileComments:
+    def test_a_comment_after_an_unquoted_value_is_not_part_of_the_value(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "x.env"
+        path.write_text(
+            "TRANSLATOR_MODEL=some/model-8b #Very cheap and good enough\n"
+            "TRANSLATOR_BASE_URL=https://example.com/v1#not-a-comment\n"
+            'TRANSLATOR_API_KEY="a key # with a hash" # and a comment\n'
+            'TRANSLATOR_EXTRA_BODY=\'{"note": "a #b"}\'\t# comment\n'
+            "TRANSLATOR_TIMEOUT=30\t#seconds\n",
+            encoding="utf-8",
+        )
+
+        assert lab.read_env_file(path) == {
+            "TRANSLATOR_MODEL": "some/model-8b",
+            "TRANSLATOR_BASE_URL": "https://example.com/v1#not-a-comment",
+            "TRANSLATOR_API_KEY": "a key # with a hash",
+            "TRANSLATOR_EXTRA_BODY": '{"note": "a #b"}',
+            "TRANSLATOR_TIMEOUT": "30",
+        }
+
+
+class TestStackedProfiles:
+    """A base file with the key and small overlays that only switch the model."""
+
+    def test_a_later_file_overrides_an_earlier_one_key_by_key(self, tmp_path: Path) -> None:
+        base = write_env(tmp_path, {**MINIMAL, "TRANSLATOR_MODEL": "base-model"}, "base.env")
+        overlay = write_env(tmp_path, {"TRANSLATOR_MODEL": "other-model"}, "overlay.env")
+
+        profile = lab.load_profile_layers([base, overlay])
+
+        assert profile.model == "other-model"
+        assert profile.settings.translator_base_url == "http://localhost:11434/v1"
+        assert profile.name == "overlay"
+
+    def test_one_file_behaves_like_load_profile(self, tmp_path: Path) -> None:
+        path = write_env(tmp_path, MINIMAL, "only.env")
+
+        assert lab.load_profile_layers([path]) == lab.load_profile(path)
+
+    def test_a_missing_file_in_the_stack_is_named(self, tmp_path: Path) -> None:
+        base = write_env(tmp_path, MINIMAL)
+
+        with pytest.raises(lab.ProfileError, match="not found"):
+            lab.load_profile_layers([base, tmp_path / "nope.env"])
+
+    def test_the_error_for_a_bad_stack_names_the_files_and_keys_never_values(
+        self, tmp_path: Path
+    ) -> None:
+        marker = f"MARKER-{secrets.token_hex(6)}"
+        base = write_env(tmp_path, {**MINIMAL, "TRANSLATOR_API_KEY": marker}, "base.env")
+        overlay = write_env(
+            tmp_path, {"TRANSLATOR_BASE_URL": f"http://{marker}.example.com"}, "o.env"
+        )
+
+        with pytest.raises(lab.ProfileError) as raised:
+            lab.load_profile_layers([base, overlay])
+
+        assert "TRANSLATOR_BASE_URL" in str(raised.value)
+        assert marker not in str(raised.value)
+
+    def test_paths_on_the_command_line_can_be_repeated_or_comma_separated(self) -> None:
+        assert lab.env_paths(["a.env,b.env", "c.env", " ,d.env"]) == [
+            Path("a.env"),
+            Path("b.env"),
+            Path("c.env"),
+            Path("d.env"),
+        ]
+
+
 class TestProfile:
     def test_a_local_model_profile_needs_no_slack_tokens(self, tmp_path: Path) -> None:
         profile = lab.load_profile(write_env(tmp_path, MINIMAL, "my-local.env"))
