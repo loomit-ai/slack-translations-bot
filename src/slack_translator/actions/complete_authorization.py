@@ -39,6 +39,10 @@ OAuthOutcome = Literal[
 # gone; None counts as shown. It never posts.
 AfterAuthorization = Callable[[str], Awaitable[bool | None]]
 
+# UI-28: the token could not be saved. Posts the private card that offers Authorize again (with a
+# fresh link, because the callback consumed the old one) and Cancel. It never posts as the member.
+AfterSaveFailure = Callable[[str], Awaitable[None]]
+
 
 class CompleteAuthorization:
     def __init__(
@@ -52,6 +56,7 @@ class CompleteAuthorization:
         allowed_domains: Collection[str],
         telemetry: Telemetry,
         after_authorization: AfterAuthorization | None = None,
+        after_save_failure: AfterSaveFailure | None = None,
     ) -> None:
         self._links = links
         self._slack = slack
@@ -61,6 +66,7 @@ class CompleteAuthorization:
         self._allowed_domains = allowed_domains
         self._telemetry = telemetry
         self.after_authorization = after_authorization
+        self.after_save_failure = after_save_failure
 
     async def run(self, *, state: str | None, code: str | None, error: str | None) -> CallbackPage:
         parsed = self._links.read_state(state or "")
@@ -82,10 +88,14 @@ class CompleteAuthorization:
             await self._slack.revoke(grant.token)
             return self._failed(refusal, user)
 
+        saved = True
         try:
             await self._tokens.put(user, grant.token)
         except TokenStoreUnavailable:
+            saved = False
+        if not saved:
             await self._slack.revoke(grant.token)
+            await self._explain_save_failure(parsed.draft_id)
             return self._failed("store_failed", user)
 
         self._telemetry.token_changed(outcome="stored", reason="authorized", user_id=user)
@@ -134,6 +144,14 @@ class CompleteAuthorization:
         except Exception as error:
             self._telemetry.internal_error(exception_type=type(error).__name__, correlation_id=None)
         return "authorized_draft_gone" if shown is False else "authorized"
+
+    async def _explain_save_failure(self, draft_id: str) -> None:
+        if self.after_save_failure is None:
+            return
+        try:
+            await self.after_save_failure(draft_id)
+        except Exception as error:
+            self._telemetry.internal_error(exception_type=type(error).__name__, correlation_id=None)
 
     def _failed(self, outcome: OAuthOutcome, user: str) -> CallbackPage:
         self._telemetry.oauth_finished(outcome=outcome, user_id=user)

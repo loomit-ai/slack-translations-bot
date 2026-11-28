@@ -14,6 +14,8 @@ features:
       callback_id: translate_message
       description: Shows you a private translation of this message.
 oauth_config:
+  redirect_urls:
+    - https://localhost:8443/slack/oauth/callback # 0.3: where the member returns after authorizing
   scopes:
     bot:
       - commands # the message shortcut
@@ -24,6 +26,8 @@ oauth_config:
       - groups:read
       - users:read # home-workspace check; recipients in 0.2
       - users:read.email # decision 23: the email domain decides who is a member
+    user:
+      - chat:write # 0.3: post the approved reply as the member who authorized it
 settings:
   event_subscriptions: # [0.2] intake of customer messages (FLOW-02)
     bot_events:
@@ -31,6 +35,8 @@ settings:
       - message.groups
       - member_joined_channel # CR-11: audit line when the bot is added to a channel
       - member_left_channel
+      - tokens_revoked # 0.3: a member withdrew the permission, so their stored token goes
+      - app_uninstalled # 0.3: every stored token goes
   interactivity:
     is_enabled: true
   org_deploy_enabled: false

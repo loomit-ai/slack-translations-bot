@@ -67,6 +67,7 @@ class Rig:
     telemetry: RecordingTelemetry
     directory: FakeDirectory
     resumed: list[str]
+    save_failures: list[str] = field(default_factory=list)
 
     def state(self, user: str = ANA, draft: str = DRAFT) -> str:
         return parse_qs(urlsplit(self.links.link_for(user, draft)).query)["state"][0]
@@ -78,7 +79,7 @@ class Rig:
         ]
 
 
-def make(*, resume: bool | Exception = True) -> Rig:
+def make(*, resume: bool | Exception = True, on_save_failure: Exception | None = None) -> Rig:
     clock = FakeClock()
     links = SignedAuthorizationLinks(
         client_id="123.456",
@@ -92,6 +93,12 @@ def make(*, resume: bool | Exception = True) -> Rig:
     home = HomeWorkspace()
     home.team_id = "T0HOME"
     resumed: list[str] = []
+    save_failures: list[str] = []
+
+    async def failed_to_save(draft_id: str) -> None:
+        save_failures.append(draft_id)
+        if on_save_failure is not None:
+            raise on_save_failure
 
     async def after(draft_id: str) -> bool:
         resumed.append(draft_id)
@@ -108,8 +115,9 @@ def make(*, resume: bool | Exception = True) -> Rig:
         allowed_domains={"x3mads.com", "loomit.ai"},
         telemetry=telemetry,  # type: ignore[arg-type]
         after_authorization=after,
+        after_save_failure=failed_to_save,
     )
-    return Rig(action, links, slack, tokens, telemetry, directory, resumed)
+    return Rig(action, links, slack, tokens, telemetry, directory, resumed, save_failures)
 
 
 class TestStateComesFirst:
@@ -302,6 +310,41 @@ class TestTokenStoreFailure:
         assert r.outcomes() == [("store_failed", ANA)]
         assert r.telemetry.named("token_changed") == []
         assert r.resumed == []
+
+    async def test_the_member_is_told_in_slack_once_and_only_for_a_save_failure(self) -> None:
+        r = make()
+        r.tokens.fail_put = True
+
+        await r.action.run(state=r.state(), code="c", error=None)
+
+        assert r.save_failures == [DRAFT]
+
+    @pytest.mark.parametrize("failure", ["mismatch", "declined", "exchange", "bad_state"])
+    async def test_no_slack_card_for_the_other_failures(self, failure: str) -> None:
+        r = make()
+        if failure == "mismatch":
+            r.slack.result = grant(user_id="U0OTHER")
+        if failure == "exchange":
+            r.slack.result = OAuthExchangeFailed()
+        state = "garbage" if failure == "bad_state" else r.state()
+
+        await r.action.run(
+            state=state, code="c", error="access_denied" if failure == "declined" else None
+        )
+
+        assert r.save_failures == [], "the existing Authorize notice stays as it is"
+
+    async def test_a_card_that_cannot_be_posted_does_not_change_the_page(self) -> None:
+        r = make(on_save_failure=RuntimeError("slack down"))
+        r.tokens.fail_put = True
+
+        page = await r.action.run(state=r.state(), code="c", error=None)
+
+        assert page == "failed"
+        assert [t.reveal() for t in r.slack.revoked] == [SECRET]
+        assert [e.fields["exception_type"] for e in r.telemetry.named("internal_error")] == [
+            "RuntimeError"
+        ]
 
 
 class TestNothingLeaks:
