@@ -252,9 +252,16 @@ class Scene:
         )
         return await self._dispatch(payload, window)
 
-    async def retry(self, *, channel: str = CHANNEL, ts: str = TS) -> Window:
+    async def retry(
+        self, *, channel: str = CHANNEL, ts: str = TS, thread_root_ts: str | None = None
+    ) -> Window:
         window = self.mark()
-        payload = retry_payload(channel=channel, ts=ts, response_url=self.slack.response_url())
+        payload = retry_payload(
+            channel=channel,
+            ts=ts,
+            thread_root_ts=thread_root_ts,
+            response_url=self.slack.response_url(),
+        )
         return await self._dispatch(payload, window)
 
 
@@ -467,12 +474,27 @@ async def drill_d5(factory: TranslatorFactory) -> list[Row]:
         rows.append(row)
 
         w = await s.shortcut(KOREAN, ts="1795478400.000200", thread_ts=THREAD_ROOT)
-        row = w.row("D5.3", "thread reply: the private result carries thread_ts")
+        row = w.row("D5.3", "thread reply: private result only in the thread, not the channel")
         row.expect(
             "thread_ts on the post",
             [post.get("thread_ts") for post in w.posts] == [THREAD_ROOT],
             [post.get("thread_ts") for post in w.posts],
         )
+        only_private_post = w.writes == ["chat.postEphemeral"]
+        row.expect("sent with chat.postEphemeral only", only_private_post, w.writes)
+        row.expect("no public write", w.public_writes == [])
+        rows.append(row)
+
+        reply = "1795478400.000200"
+        s.slack.add_message(CHANNEL, THREAD_ROOT, "root text")
+        s.slack.add_message(CHANNEL, reply, KOREAN, thread_ts=THREAD_ROOT)
+        w = await s.retry(ts=reply, thread_root_ts=THREAD_ROOT)
+        row = w.row("D5.10", "Retry in a thread: result in the thread, the card removed")
+        in_thread = [p.get("thread_ts") for p in w.posts if "text" in p]
+        row.expect("result posted in the thread", in_thread == [THREAD_ROOT], w.posts)
+        card_removed = w.writes == ["chat.postEphemeral", RESPONSE_URL]
+        row.expect("then the card deleted, nothing else", card_removed, w.writes)
+        row.expect("no public write", w.public_writes == [])
         rows.append(row)
 
         w = await s.shortcut(ENGLISH)

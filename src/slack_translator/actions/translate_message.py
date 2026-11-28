@@ -40,6 +40,7 @@ from slack_translator.domain.messages import (
     MessageRef,
     MessageUnavailable,
     NothingToTranslate,
+    PrivateMessage,
     ReadOutcome,
     ResponseUrl,
     Translated,
@@ -321,7 +322,7 @@ class TranslateMessage:
                 outcome="shown"
                 if route
                 else "skipped"
-                if request.response_url is None
+                if request.response_url is None or request.ref.thread_root_ts is not None
                 else "failed",
                 slack_method=route,
             )
@@ -441,7 +442,7 @@ class TranslateMessage:
                 if pause is None:
                     return None
                 first_failure = first.category.value
-            if request.entry in REPLACES_ITS_MESSAGE:
+            if request.entry in REPLACES_ITS_MESSAGE and request.ref.thread_root_ts is None:
                 note = asyncio.ensure_future(self._show_retry_note(request))
             await self._clock.sleep(pause)
             self._telemetry.trace(
@@ -511,7 +512,11 @@ class TranslateMessage:
         self._telemetry.trace(
             "delivered_via",
             correlation_id=request.correlation_id,
-            outcome="ok" if route == "response_url" else "fallback_ok" if route else "failed",
+            outcome="ok"
+            if route == self._primary_route(request)
+            else "fallback_ok"
+            if route
+            else "failed",
             slack_method=route,
         )
         self._telemetry.translate_completed(
@@ -525,34 +530,78 @@ class TranslateMessage:
     async def _deliver(
         self, request: TranslateRequest, outcome: ReadOutcome, *, quiet: bool = False
     ) -> DeliveryRoute | None:
-        """Response URL first; on any trouble, `chat.postEphemeral` to the same member (UI-17).
+        """Show the member a private message. Returns the way it got there, or `None`.
 
-        Returns the way the member was shown the message, or `None`. When both ways fail nothing
-        more is sent: the failure is already counted by the gateway (MET-07), and a second message
-        would only hit the same broken transport. `quiet` is for the progress notes: if one cannot
-        be delivered the result still can.
+        Outside a thread: response URL first; on any trouble, `chat.postEphemeral` to the same
+        member (UI-17). In a thread: `chat.postEphemeral` with the thread, then the response URL
+        as the fallback, because a message sent through the response URL for a thread also appeared
+        in the channel and a "replace" there ended in the channel (live run, 2026-11-28).
+
+        When every way fails nothing more is sent: the failure is already counted by the gateway
+        (MET-07), and a second message would only hit the same broken transport. `quiet` is for
+        the progress notes: if one cannot be delivered the result still can.
         """
         message = self._presenter.present(outcome)
+        if request.ref.thread_root_ts is not None:
+            return await self._deliver_in_thread(request, message, quiet=quiet)
         mode: Literal["new", "replace"] = (
             "replace" if request.entry in REPLACES_ITS_MESSAGE else "new"
         )
-        thread_ts = request.ref.thread_root_ts
-        if request.response_url is not None:
-            try:
-                await self._responder.via_response_url(
-                    request.response_url, message, mode, thread_ts
-                )
-                return "response_url"
-            except (ResponseUrlUnusable, SlackDeliveryError):
-                pass
-            except Exception as error:
-                self._unexpected(request, error)
+        route = await self._via_response_url(request, message, mode)
+        if route is not None or quiet:
+            return route
+        return await self._via_ephemeral(request, message)
+
+    async def _deliver_in_thread(
+        self, request: TranslateRequest, message: PrivateMessage, *, quiet: bool
+    ) -> DeliveryRoute | None:
+        # A card in a thread cannot be replaced in place, so progress notes are skipped and the
+        # result is posted new, after which the card it answers is removed.
         if quiet:
             return None
+        route = await self._via_ephemeral(request, message)
+        if route is None:
+            return await self._via_response_url(request, message, "new")
+        if request.entry in REPLACES_ITS_MESSAGE:
+            await self._remove_card(request, message)
+        return route
+
+    async def _via_response_url(
+        self,
+        request: TranslateRequest,
+        message: PrivateMessage,
+        mode: Literal["new", "replace"],
+    ) -> DeliveryRoute | None:
+        if request.response_url is None:
+            return None
+        try:
+            await self._responder.via_response_url(
+                request.response_url, message, mode, request.ref.thread_root_ts
+            )
+            return "response_url"
+        except (ResponseUrlUnusable, SlackDeliveryError):
+            return None
+        except Exception as error:
+            self._unexpected(request, error)
+            return None
+
+    async def _remove_card(self, request: TranslateRequest, message: PrivateMessage) -> None:
+        if request.response_url is None:
+            return
+        try:
+            await self._responder.via_response_url(request.response_url, message, "delete")
+        except (ResponseUrlUnusable, SlackDeliveryError):
+            pass
+        except Exception as error:
+            self._unexpected(request, error)
+
+    async def _via_ephemeral(
+        self, request: TranslateRequest, message: PrivateMessage
+    ) -> DeliveryRoute | None:
         for attempt in (1, 2):
             try:
                 await self._responder.ephemeral(
-                    request.channel, request.user_id, message, thread_ts
+                    request.channel, request.user_id, message, request.ref.thread_root_ts
                 )
                 return "chat.postEphemeral"
             except SlackDeliveryError as error:
@@ -571,6 +620,10 @@ class TranslateMessage:
                 self._unexpected(request, error)
                 return None
         return None
+
+    @staticmethod
+    def _primary_route(request: TranslateRequest) -> DeliveryRoute:
+        return "chat.postEphemeral" if request.ref.thread_root_ts is not None else "response_url"
 
     def _unexpected(self, request: TranslateRequest, error: Exception) -> None:
         self._telemetry.internal_error(

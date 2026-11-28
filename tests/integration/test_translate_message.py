@@ -69,9 +69,17 @@ class TestReadOnDemand:
         assert h.classifier.calls == ["see " + KOREAN]
         assert h.translator.calls[0].text == text
 
-    async def test_a_thread_reply_is_answered_in_its_thread(self, h: Harness) -> None:
+    async def test_a_thread_reply_is_answered_in_its_thread_and_only_there(
+        self, h: Harness
+    ) -> None:
         await h.deliver_and_settle(shortcut(h, ts="1795478400.000200", thread_ts=THREAD_ROOT))
-        assert response_url_posts(h)[0]["thread_ts"] == THREAD_ROOT
+
+        [post] = h.slack.calls_of("chat.postEphemeral")
+        assert post.payload["thread_ts"] == THREAD_ROOT
+        assert post.payload["user"] == MEMBER
+        assert post.payload["text"] == "English translation from Korean\nWhere is the blue box?"
+        assert response_url_posts(h) == [], "the response URL put thread results in the channel too"
+        h.slack.assert_no_public_writes()
 
     async def test_a_long_translation_is_shown_whole_in_consecutive_sections(
         self, h: Harness
@@ -305,15 +313,15 @@ class TestFailureAndRetry:
 
 
 class TestDelivery:
-    async def test_an_expired_response_url_falls_back_to_a_private_message_in_the_thread(
+    async def test_an_expired_response_url_falls_back_to_a_private_message(
         self, h: Harness
     ) -> None:
         h.slack.fail_next(RESPONSE_URL, "used_url", status=404)
-        await h.deliver_and_settle(shortcut(h, ts="1795478400.000200", thread_ts=THREAD_ROOT))
+        await h.deliver_and_settle(shortcut(h))
         [fallback] = h.slack.calls_of("chat.postEphemeral")
         assert fallback.payload["channel"] == CHANNEL
         assert fallback.payload["user"] == MEMBER
-        assert fallback.payload["thread_ts"] == THREAD_ROOT
+        assert "thread_ts" not in fallback.payload
         assert fallback.payload["text"] == "English translation from Korean\nWhere is the blue box?"
         h.slack.assert_no_public_writes()
 
@@ -416,14 +424,14 @@ class TestRegressionsFromQA:
         assert h.telemetry.named("internal_error") == []
 
     @pytest.mark.parametrize("status", [301, 302, 307])
-    async def test_a_redirecting_response_url_falls_back_to_a_private_message_in_the_thread(
+    async def test_a_redirecting_response_url_falls_back_to_a_private_message(
         self, h: Harness, status: int
     ) -> None:
         h.slack.fail_next(RESPONSE_URL, "moved", status=status)
-        await h.deliver_and_settle(shortcut(h, ts="1795478400.000200", thread_ts=THREAD_ROOT))
+        await h.deliver_and_settle(shortcut(h))
         [fallback] = h.slack.calls_of("chat.postEphemeral")
         assert fallback.payload["user"] == MEMBER
-        assert fallback.payload["thread_ts"] == THREAD_ROOT
+        assert "thread_ts" not in fallback.payload
         h.slack.assert_no_public_writes()
 
     async def test_a_result_of_about_37_thousand_characters_is_shown_whole(
@@ -1217,3 +1225,78 @@ class TestRateLimitsAndAuthorKind:
         assert finished.fields["author_kind"] == kind
         assert finished.fields["sent"] == 1
         assert "U0AUTHOR" not in repr(h.telemetry.events)
+
+
+class TestInAThread:
+    """A message in a thread is answered in that thread with `chat.postEphemeral`.
+
+    The response URL put such a message in the channel as well, and a "replace" there landed in
+    the channel while the card stayed in the thread (live run, 2026-11-28).
+    """
+
+    REPLY = "1795478400.000200"
+
+    def thread_retry(self, h: Harness) -> dict[str, Any]:
+        h.slack.add_message(CHANNEL, THREAD_ROOT, "root text")
+        h.slack.add_message(CHANNEL, self.REPLY, KOREAN, thread_ts=THREAD_ROOT)
+        return retry_payload(
+            ts=self.REPLY, thread_root_ts=THREAD_ROOT, response_url=h.slack.response_url()
+        )
+
+    async def test_retry_posts_the_result_in_the_thread_then_removes_the_card(
+        self, h: Harness
+    ) -> None:
+        await h.deliver_and_settle(self.thread_retry(h))
+
+        [post] = h.slack.calls_of("chat.postEphemeral")
+        assert post.payload["thread_ts"] == THREAD_ROOT
+        assert post.payload["text"] == RESULT
+        assert response_url_posts(h) == [{"delete_original": True}]
+        order = [call.method for call in h.slack.calls if call.kind == "private_write"]
+        assert order == ["chat.postEphemeral", RESPONSE_URL], "post first, so nothing is lost"
+        h.slack.assert_no_public_writes()
+
+    async def test_retry_shows_no_progress_notes_it_cannot_replace(self, h: Harness) -> None:
+        h.translator.script = [RATE_LIMITED, BLUE_BOX]
+
+        await h.deliver_and_settle(self.thread_retry(h))
+
+        assert [c.payload["text"] for c in h.slack.calls_of("chat.postEphemeral")] == [RESULT]
+        assert len(h.translator.calls) == 2
+
+    async def test_offer_click_posts_in_the_thread_and_removes_the_offer(self, h: Harness) -> None:
+        h.slack.add_message(CHANNEL, THREAD_ROOT, "root text")
+        h.slack.add_message(CHANNEL, self.REPLY, KOREAN, thread_ts=THREAD_ROOT)
+
+        await h.deliver_and_settle(
+            offer_payload(
+                ts=self.REPLY, thread_root_ts=THREAD_ROOT, response_url=h.slack.response_url()
+            )
+        )
+
+        [post] = h.slack.calls_of("chat.postEphemeral")
+        assert post.payload["thread_ts"] == THREAD_ROOT
+        assert response_url_posts(h) == [{"delete_original": True}]
+
+    async def test_a_failure_card_with_retry_is_posted_in_the_thread(self, h: Harness) -> None:
+        h.translator.script = [TIMEOUT]
+
+        await h.deliver_and_settle(shortcut(h, ts=self.REPLY, thread_ts=THREAD_ROOT))
+
+        [card] = h.slack.calls_of("chat.postEphemeral")
+        assert card.payload["thread_ts"] == THREAD_ROOT
+        assert card.payload["text"] == FAILED
+        assert response_url_posts(h) == []
+        assert parse(button_value(card.payload)) is not None
+
+    async def test_when_the_private_post_fails_the_response_url_is_the_fallback(
+        self, h: Harness
+    ) -> None:
+        h.slack.fail_next("chat.postEphemeral", "channel_not_found")
+
+        await h.deliver_and_settle(shortcut(h, ts=self.REPLY, thread_ts=THREAD_ROOT))
+
+        [post] = response_url_posts(h)
+        assert post["thread_ts"] == THREAD_ROOT
+        assert post["text"] == RESULT
+        h.slack.assert_no_public_writes()

@@ -44,7 +44,7 @@ It is not part of `make check`, but the same rows run as tests in
 | D2 | Retry after one 503: the source is read once and classified once, the translator is called twice, and the member sees Translating…, An error has occurred…, then one result. |
 | D3 | The source is deleted before Retry: "This message is no longer available." and no model calls. |
 | D4 | Log scan at INFO and DEBUG: no source text, result, echoed error text or API key in any log line or counter, raw or JSON-escaped. |
-| D5.1 to D5.9 | The server side of the SL-001 table: Korean and French headings, thread reply, already English, formatting tokens, no text, unserved channel, outside workspace, and an instruction-like message. |
+| D5.1 to D5.10 | The server side of the SL-001 table: Korean and French headings, thread reply, already English, formatting tokens, no text, unserved channel, outside workspace, an instruction-like message, and Retry in a thread. |
 
 It cannot show what only a real Slack client shows: who else sees a message, a card replaced in
 place, the raw payload fields, or whether the menu entry is offered. Those stay in SL-001.
