@@ -28,7 +28,7 @@ FailureReason = Literal["error", "too_long"]
 MAX_INPUT_CHARS: Final = 3000
 MAX_TRANSLATION_CHARS: Final = 12_000
 
-# 20.11 and pending decision 10: the script when the characters do not decide.
+# 20.11 and decision 10 (Federico, 28 Nov 2026): Simplified, when the characters do not decide.
 DEFAULT_CHINESE_SCRIPT: Final[Script] = "Hans"
 
 REFUSALS: Final[frozenset[str]] = frozenset(

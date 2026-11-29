@@ -42,7 +42,8 @@ SPANISH_NAMES: Final[Mapping[str, str]] = {
     "zh": "chino",
 }
 
-# Pending decision 10: the forms that name a Chinese script. Plain "Chinese" uses the default.
+# Decision 10 (Federico, 28 Nov 2026): Simplified. The forms that name a Chinese script are
+# honoured; plain "Chinese" uses the default.
 _CHINESE_SCRIPTS: Final[Mapping[str, Script]] = {
     "zh-hans": "Hans",
     "chinese simplified": "Hans",
