@@ -16,6 +16,14 @@ from slack_translator.domain.errors import TokenStoreUnavailable
 from slack_translator.domain.tokens import UserToken
 from slack_translator.infrastructure.token_store import ObjectTokenStore
 
+# B-01 L2: TOKENS_URI comes with the four OAuth settings, all or none.
+OAUTH = {
+    "SLACK_CLIENT_ID": "1111.2222",
+    "SLACK_CLIENT_SECRET": "test-client-secret",
+    "OAUTH_REDIRECT_URL": "https://localhost:8443/slack/oauth/callback",
+    "OAUTH_STATE_SECRET": "s" * 40,
+}
+
 
 async def started(
     tmp_path: Path, content: bytes | None = None
@@ -29,7 +37,7 @@ async def started(
     slack.add_channel(CHANNEL)
     telemetry = RecordingTelemetry()
     app = create_app(
-        Settings.from_environ({**SETTINGS, "TOKENS_URI": f"file://{path}"}),
+        Settings.from_environ({**SETTINGS, **OAUTH, "TOKENS_URI": f"file://{path}"}),
         Overrides(
             classifier=ScriptedClassifier(),
             telemetry=telemetry,

@@ -53,7 +53,14 @@ def test_a_token_file_inside_the_repository_is_refused_by_name(
     from pathlib import Path
 
     inside = Path(__file__).resolve().parents[3] / "not-ignored-tokens-b01.json"
-    run_main(monkeypatch, TOKENS_URI=f"file://{inside}")
+    run_main(
+        monkeypatch,
+        TOKENS_URI=f"file://{inside}",
+        SLACK_CLIENT_ID="1111.2222",
+        SLACK_CLIENT_SECRET="test-client-secret",
+        OAUTH_REDIRECT_URL="https://localhost:8443/slack/oauth/callback",
+        OAUTH_STATE_SECRET="s" * 40,
+    )
 
     err = capsys.readouterr().err
     assert err.startswith("config_invalid: TOKENS_URI\n  TOKENS_URI: the token file must be")

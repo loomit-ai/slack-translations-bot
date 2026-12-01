@@ -282,12 +282,13 @@ class TestTokensUri:
         "uri", ["file:///var/tmp/slack-tokens.json", "file:///home/dev/.local/tokens.json"]
     )
     def test_a_file_address_is_accepted_in_development(self, uri: str) -> None:
-        assert build(TOKENS_URI=uri).tokens_uri == uri
+        assert build(**OAUTH_ONLY, TOKENS_URI=uri).tokens_uri == uri
 
     def test_an_s3_address_needs_a_kms_key(self) -> None:
-        settings = build(TOKENS_URI="s3://x3m-tokens/slack/tokens.json", KMS_KEY_ID="alias/tokens")
+        s3 = "s3://x3m-tokens/slack/tokens.json"
+        settings = build(**OAUTH_ONLY, TOKENS_URI=s3, KMS_KEY_ID="alias/tokens")
         assert settings.kms_key_id == "alias/tokens"
-        assert rejected_keys(TOKENS_URI="s3://x3m-tokens/slack/tokens.json") == ["SETTINGS"]
+        assert rejected_keys(**OAUTH_ONLY, TOKENS_URI=s3) == ["SETTINGS"]
 
     @pytest.mark.parametrize("env", ["staging", "production"])
     def test_a_file_address_is_refused_outside_development(self, env: str) -> None:
@@ -322,6 +323,10 @@ OAUTH_KEYS = {
     "OAUTH_STATE_SECRET": "s" * 40,
     "TOKENS_URI": "file:///var/tmp/slack-tokens.json",
 }
+
+
+# B-01 L2: TOKENS_URI needs these four too.
+OAUTH_ONLY = {k: v for k, v in OAUTH_KEYS.items() if k != "TOKENS_URI"}
 
 
 class TestAuthorizationSettings:
@@ -463,6 +468,22 @@ class TestB01SetupMistakes:
             "SLACK_APP_TOKEN",
             "TOKENS_URI",
         ]
+
+
+class TestL2AllOrNone:
+    """B-01 L2 (coordinator): the documented all-or-none rule holds for TOKENS_URI too."""
+
+    def test_tokens_uri_without_the_oauth_settings_is_refused_by_name(self) -> None:
+        assert rejected_keys(TOKENS_URI="file:///var/tmp/slack-tokens.json") == ["SETTINGS"]
+        (hint,) = hints(TOKENS_URI="file:///var/tmp/slack-tokens.json")
+        assert hint.endswith(
+            "missing: SLACK_CLIENT_ID, SLACK_CLIENT_SECRET, OAUTH_REDIRECT_URL, OAUTH_STATE_SECRET"
+        )
+        assert "slack-tokens" not in hint
+
+    def test_an_s3_tokens_uri_without_the_oauth_settings_is_refused(self) -> None:
+        overrides = {"TOKENS_URI": "s3://x3m-tokens/slack/tokens.json", "KMS_KEY_ID": "alias/t"}
+        assert rejected_keys(**overrides) == ["SETTINGS"]
 
 
 class TestLogErrorDetail:

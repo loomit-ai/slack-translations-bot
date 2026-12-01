@@ -35,20 +35,22 @@ standard output. `DEBUG` adds per-step trace lines and is refused in production.
 `LOG_ERROR_DETAIL` (`on` or `off`; default `off`) adds safe detail to every failure line, so the log
 says which part failed and why without a second run:
 
-- `component`: `token_store`, `translator`, `slack` or `settings`
+- `component`: `token_store`, `translator`, `classifier` (language detection), `slack` or
+  `settings`
 - `operation`: for example `read`, `write` or the Slack method
 - `error_category`: for example `invalid_object`, `other_workspace`, `storage_failed`, `timeout`
 - `exception_type`: the exception's class name, for example `JSONDecodeError`
 - for the token store, `backend` (`file` or `s3`) and `object_exists`
 - for Slack, Slack's own error code in `slack_error` (`not_authed`, `missing_scope`,
-  `channel_not_found`, …)
+  `channel_not_found`, …). A failed authorization logs it even with detail off, for example
+  `oauth.finished outcome=exchange_failed slack_error=bad_redirect_uri`.
 
 It never adds message text, tokens, secrets, emails or file paths. Like `DEBUG`, `on` is refused in
 production. To see why a Send failed, run with `LOG_LEVEL=DEBUG LOG_ERROR_DETAIL=on`.
 
-At startup the bot logs one `startup.posting_off` warning when posting as a member is off
-(`TOKENS_URI` unset) or members cannot authorize it (the OAuth settings unset), naming the missing
-settings. With posting off, previews have no Send and say that posting isn't set up.
+At startup the bot logs one `startup.posting_off` warning when posting as a member is off (none of
+its five settings set), naming them. With posting off, previews have no Send and say that sending
+from the preview is turned off.
 
 ## Let members post replies in their own name (0.3)
 
@@ -57,7 +59,8 @@ link that is signed, bound to that member and one reply, and valid for ten minut
 member's browser back to the bot's callback, which stores the token and shows a fixed page.
 
 Set all of `TOKENS_URI`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `OAUTH_REDIRECT_URL` and
-`OAUTH_STATE_SECRET` (see `.env.example`), or none of them. Tokens are kept in one object:
+`OAUTH_STATE_SECRET` (see `.env.example`), or none of them. Setting only some of them stops the bot
+at startup with exit code 1 and the names of the missing ones. Tokens are kept in one object:
 
 - **Development:** `TOKENS_URI=file:///absolute/path/tokens.json`, with three slashes and the full
   path: `~` is not expanded, and `file://~/tokens.json` is refused at startup. The file may be

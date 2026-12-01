@@ -57,7 +57,14 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
 
 # B-01 · fields only LOG_ERROR_DETAIL adds, on failure lines only.
 DETAIL_ONLY_FIELDS: Final = frozenset({"component", "backend", "object_exists"})
-_COMPONENTS: Final = frozenset({"token_store", "translator", "slack", "settings"})
+_COMPONENTS: Final = frozenset({"token_store", "translator", "classifier", "slack", "settings"})
+# CR-15: the part a model call belongs to, by its operation.
+_MODEL_COMPONENT: Final = {"detect": "classifier", "translate": "translator"}
+# B-01 M1: the part each failed authorization outcome points at.
+_OAUTH_FAILURE_COMPONENT: Final[dict[str, str]] = {
+    "exchange_failed": "slack",
+    "store_failed": "token_store",
+}
 _BACKENDS: Final = frozenset({"file", "s3"})
 # The settings a startup line may name (never their values).
 POSTING_SETTINGS: Final = (
@@ -351,14 +358,11 @@ class LogTelemetry:
     def startup_serving(self, *, channel_count: int) -> None:
         self._emit("startup.serving", "INFO", channel_count=max(channel_count, 0))
 
-    def startup_posting_off(
-        self, *, missing: Sequence[str], part: Literal["posting", "authorization"]
-    ) -> None:
-        """B-01: one line at startup when posting as a member, or authorizing it, is off."""
+    def startup_posting_off(self, *, missing: Sequence[str]) -> None:
+        """B-01: one line at startup when posting as a member is off."""
         self._emit(
             "startup.posting_off",
             "WARNING",
-            outcome=part if part in ("posting", "authorization") else None,
             missing_settings=[name for name in missing if name in POSTING_SETTINGS] or None,
         )
 
@@ -520,7 +524,7 @@ class LogTelemetry:
             correlation_id=_identifier(correlation_id or current_correlation_id()),
             prompt_version=record.prompt_version,
             provider_error=provider_error,
-            **self._detail_fields(component="translator") if failed else {},
+            **self._model_detail(record) if failed else {},
         )
 
     def translate_completed(
@@ -689,14 +693,26 @@ class LogTelemetry:
             "store_failed",
         ],
         user_id: str | None,
+        slack_error: str | None = None,
+        detail: FailureDetail | None = None,
     ) -> None:
         known = outcome in _OAUTH_OUTCOMES
         self._oauth.labels(outcome if known else "unknown").inc()
+        component = _OAUTH_FAILURE_COMPONENT.get(outcome)
+        extra: dict[str, Any] = {}
+        if component is not None:
+            extra = self._detail_of(detail, component=component, error_category=outcome)
         self._emit(
             "oauth.finished",
             "INFO" if outcome in ("stored", "cancelled") else "WARNING",
             outcome=outcome if known else None,
             user_id=_identifier(user_id),
+            slack_error=(
+                slack_error
+                if slack_error is not None and _SLACK_ERROR.fullmatch(slack_error)
+                else None
+            ),
+            **extra,
         )
 
     def reply_previewed(
@@ -805,6 +821,16 @@ class LogTelemetry:
                 if exception_type is not None and _EXCEPTION_NAME.fullmatch(exception_type)
                 else None
             ),
+        )
+
+    def _model_detail(self, record: ModelCallRecord) -> dict[str, Any]:
+        """B-01 L1 and CR-15: the part (classifier or translator) and the exception class."""
+        exception = record.exception_type
+        return self._detail_fields(
+            component=_MODEL_COMPONENT.get(record.operation, "translator"),
+            exception_type=exception
+            if exception is not None and _EXCEPTION_NAME.fullmatch(exception)
+            else None,
         )
 
     def _detail_fields(self, **fields: Any) -> dict[str, Any]:

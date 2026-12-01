@@ -44,6 +44,7 @@ class Rig:
     storage: FakeObjectStorage
     store: ObjectTokenStore
     telemetry: LogTelemetry
+    detail: bool
     lines: list[str]
     resumed: list[str]
     clock: FakeClock
@@ -52,11 +53,19 @@ class Rig:
         return parse_qs(urlsplit(self.links.link_for(user, DRAFT)).query)["state"][0]
 
 
-@pytest.fixture(params=["INFO", "DEBUG"])
+@pytest.fixture(
+    params=[("INFO", False), ("DEBUG", False), ("DEBUG", True)],
+    ids=["INFO", "DEBUG", "DEBUG-detail_on"],
+)
 async def rig(request: pytest.FixtureRequest) -> AsyncIterator[Rig]:
     lines: list[str] = []
+    level, detail = request.param
     telemetry = LogTelemetry(
-        app_env="development", version="test", log_level=request.param, sink=lines.append
+        app_env="development",
+        version="test",
+        log_level=level,
+        sink=lines.append,
+        error_detail=detail,
     )
     clock = FakeClock()
     slack = FakeSlackServer()
@@ -98,7 +107,7 @@ async def rig(request: pytest.FixtureRequest) -> AsyncIterator[Rig]:
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
-        yield Rig(client, slack, links, storage, store, telemetry, lines, resumed, clock)
+        yield Rig(client, slack, links, storage, store, telemetry, detail, lines, resumed, clock)
     finally:
         await client.close()
         await slack.stop()
@@ -205,3 +214,55 @@ async def test_nothing_from_the_request_is_echoed_or_logged(rig: Rig) -> None:
         assert secret not in everything
         assert json.dumps(secret)[1:-1] not in everything
     assert "token.changed" in everything, "the safe control is visible"
+
+
+def finished(rig: Rig) -> dict[str, object]:
+    (line,) = [json.loads(x) for x in rig.lines if '"oauth.finished"' in x]
+    return line
+
+
+async def test_oauth_exchange_failure_slack_code_with_detail_on(rig: Rig) -> None:
+    """B-01 M1: Slack's error code for a refused exchange is logged; detail names the call."""
+    response = await rig.client.get(PATH, params={"state": rig.state(), "code": "ungranted"})
+
+    assert response.status == 400
+    line = finished(rig)
+    assert line["outcome"] == "exchange_failed"
+    assert line["slack_error"] == "bad_code"
+    if rig.detail:
+        assert (line["component"], line["operation"], line["error_category"]) == (
+            "slack",
+            "oauth.v2.access",
+            "exchange_failed",
+        )
+        assert line["exception_type"] == "SlackApiError"
+    else:
+        assert not {"component", "exception_type", "backend"} & set(line)
+    assert "ungranted" not in "\n".join(rig.lines)
+
+
+@pytest.mark.parametrize("code", ["bad_redirect_uri", "invalid_code", "invalid_client_id"])
+async def test_each_slack_exchange_error_code_is_logged(rig: Rig, code: str) -> None:
+    rig.slack.oauth_codes["c"] = {"ok": False, "error": code}
+
+    await rig.client.get(PATH, params={"state": rig.state(), "code": "c"})
+
+    assert finished(rig)["slack_error"] == code
+
+
+async def test_a_token_store_failure_on_authorization_carries_the_stores_detail(rig: Rig) -> None:
+    rig.slack.grant("code", user=ANA, token=TOKEN)
+    rig.storage.fail_writes = 5
+
+    await rig.client.get(PATH, params={"state": rig.state(), "code": "code"})
+
+    line = finished(rig)
+    assert line["outcome"] == "store_failed"
+    if rig.detail:
+        assert (line["component"], line["operation"], line["error_category"]) == (
+            "token_store",
+            "write",
+            "storage_failed",
+        )
+    else:
+        assert "component" not in line

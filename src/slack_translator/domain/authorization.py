@@ -47,10 +47,19 @@ class OAuthGrant:
 
 
 class OAuthExchangeFailed(Exception):
-    """Slack did not give a usable answer to the code. The message is fixed and carries nothing."""
+    """Slack did not give a usable answer to the code. The message is fixed and carries nothing.
 
-    def __init__(self) -> None:
+    B-01 M1: `slack_error` is Slack's own error code (`bad_redirect_uri`, `invalid_code`, …) when
+    it sent one; `exception_type` is the class name of the cause. Neither carries the code, the
+    client secret, a token or Slack's answer.
+    """
+
+    def __init__(
+        self, *, slack_error: str | None = None, exception_type: str | None = None
+    ) -> None:
         super().__init__("the authorization could not be completed")
+        self.slack_error = slack_error
+        self.exception_type = exception_type
 
 
 class SlackAuthorization(Protocol):

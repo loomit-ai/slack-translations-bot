@@ -17,7 +17,7 @@ from slack_translator.domain.authorization import (
     SlackAuthorization,
 )
 from slack_translator.domain.boundary import membership
-from slack_translator.domain.errors import TokenStoreUnavailable
+from slack_translator.domain.errors import FailureDetail, TokenStoreUnavailable
 from slack_translator.domain.messages import UserFacts
 from slack_translator.domain.ports import MemberDirectory, Telemetry, UserTokenStore
 
@@ -80,38 +80,46 @@ class CompleteAuthorization:
 
         self._links.mark_used(parsed)
         grant = await self._exchange(code)
-        if grant is None:
-            return self._failed("exchange_failed", user)
+        if isinstance(grant, OAuthExchangeFailed):
+            return self._failed(
+                "exchange_failed",
+                user,
+                slack_error=grant.slack_error,
+                detail=FailureDetail(
+                    component="slack",
+                    operation="oauth.v2.access",
+                    error_category="exchange_failed",
+                    exception_type=grant.exception_type,
+                ),
+            )
 
         refusal = await self._refusal(grant, user)
         if refusal is not None:
             await self._slack.revoke(grant.token)
             return self._failed(refusal, user)
 
-        saved = True
+        failure: TokenStoreUnavailable | None = None
         try:
             await self._tokens.put(user, grant.token)
-        except TokenStoreUnavailable:
-            saved = False
-        if not saved:
+        except TokenStoreUnavailable as unavailable:
+            failure = unavailable
+        if failure is not None:
             await self._slack.revoke(grant.token)
             await self._explain_save_failure(parsed.draft_id)
-            return self._failed("store_failed", user)
+            return self._failed("store_failed", user, detail=failure.detail)
 
         self._telemetry.token_changed(outcome="stored", reason="authorized", user_id=user)
         self._telemetry.oauth_finished(outcome="stored", user_id=user)
         return await self._resume(parsed.draft_id)
 
-    async def _exchange(self, code: str | None) -> OAuthGrant | None:
+    async def _exchange(self, code: str | None) -> OAuthGrant | OAuthExchangeFailed:
+        """The grant, or why there is none. A missing or oversized code costs no call."""
         if not code or len(code) > MAX_CODE_LENGTH:
-            return None
-        failed = False
-        grant: OAuthGrant | None = None
+            return OAuthExchangeFailed()
         try:
-            grant = await self._slack.exchange(code)
-        except OAuthExchangeFailed:
-            failed = True
-        return None if failed else grant
+            return await self._slack.exchange(code)
+        except OAuthExchangeFailed as error:
+            return error
 
     async def _refusal(self, grant: OAuthGrant, user: str) -> OAuthOutcome | None:
         """Why a token Slack just issued must not be kept, or None when every check passes."""
@@ -153,6 +161,15 @@ class CompleteAuthorization:
         except Exception as error:
             self._telemetry.internal_error(exception_type=type(error).__name__, correlation_id=None)
 
-    def _failed(self, outcome: OAuthOutcome, user: str) -> CallbackPage:
-        self._telemetry.oauth_finished(outcome=outcome, user_id=user)
+    def _failed(
+        self,
+        outcome: OAuthOutcome,
+        user: str,
+        *,
+        slack_error: str | None = None,
+        detail: FailureDetail | None = None,
+    ) -> CallbackPage:
+        self._telemetry.oauth_finished(
+            outcome=outcome, user_id=user, slack_error=slack_error, detail=detail
+        )
         return "failed"

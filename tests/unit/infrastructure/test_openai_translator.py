@@ -424,6 +424,7 @@ async def test_the_timeout_covers_the_whole_call(
     assert raised.value.category is ModelErrorCategory.TIMEOUT
     assert raised.value.http_status is None
     assert recorder.records[0].outcome == "timeout"
+    assert recorder.records[0].exception_type == "TimeoutError"  # B-01 L1
 
 
 async def test_a_server_that_never_answers_times_out(
@@ -453,6 +454,31 @@ async def test_a_dropped_connection_is_unavailable(
 
     assert raised.value.category is ModelErrorCategory.UNAVAILABLE
     assert raised.value.http_status is None
+
+
+async def test_a_dropped_connection_names_its_exception_class(
+    fake: FakeTranslatorServer, translator: OpenAITranslator, recorder: RecordingTelemetry
+) -> None:
+    """B-01 L1: a timeout and a connection error look different with LOG_ERROR_DETAIL on."""
+    fake.enqueue(Drop())
+
+    with pytest.raises(ModelError):
+        await translator.translate(KOREAN, "en")
+
+    exception = recorder.records[0].exception_type
+    assert exception is not None and exception != "TimeoutError"
+    assert exception.isidentifier()
+
+
+async def test_an_http_error_status_has_no_exception_class(
+    fake: FakeTranslatorServer, translator: OpenAITranslator, recorder: RecordingTelemetry
+) -> None:
+    fake.enqueue(Fail(503))
+
+    with pytest.raises(ModelError):
+        await translator.translate(KOREAN, "en")
+
+    assert recorder.records[0].exception_type is None
 
 
 async def test_connection_refused_is_unavailable(

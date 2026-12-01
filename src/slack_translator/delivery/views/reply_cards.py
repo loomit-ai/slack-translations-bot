@@ -231,10 +231,6 @@ class SlackDraftPresenter:
             "After authorization, review this reply and choose Send.",
             plain=True,
         )
-        if link is None:
-            # B-01: no Authorize button (the OAuth settings are unset); say so instead of a
-            # silent dead end.
-            card.line(AUTHORIZATION_OFF, plain=True)
         return self._authorize_actions(card, draft, link)
 
     def save_failed(self, draft: Draft, link: str | None) -> PrivateMessage:
@@ -468,13 +464,10 @@ DRAFT_GONE: Final = (
     "before starting a new draft."
 )
 TOO_LONG_TO_EDIT: Final = "To change this translation, shorten your original reply."
-AUTHORIZATION_OFF: Final = (
-    f"Authorizing isn’t set up for {APP_NAME}, so there is no Authorize button. Ask the person "
-    "who runs it to set it up, or copy the translation and post it yourself."
-)
+# B-01, Designer's wording: in the private preview and its screen-reader fallback.
 POSTING_OFF: Final = (
-    f"Posting as you isn’t set up for {APP_NAME}, so this can’t be sent from here. Copy the "
-    "translation and post it yourself."
+    "Sending from this preview is turned off. To post your message, copy the translation under "
+    "“Message to send” and send it in the conversation shown below."
 )
 PERMISSION_UNCHECKED: Final = (
     "We couldn’t check your permission to post. Wait a moment, then choose Send on your preview."

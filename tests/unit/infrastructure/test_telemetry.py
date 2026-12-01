@@ -1106,9 +1106,73 @@ class TestErrorDetail:
 
     def test_a_failed_model_call_names_the_translator_when_on(self) -> None:
         r = detail_rig(True)
-        r.telemetry.model_call(record(outcome="timeout", http_status=None))
+        r.telemetry.model_call(
+            record(outcome="timeout", http_status=None, exception_type="TimeoutError")
+        )
         (line,) = r.events
         assert (line["component"], line["error_category"]) == ("translator", "timeout")
+        assert line["exception_type"] == "TimeoutError"  # B-01 L1
+
+    def test_a_failed_detection_names_the_classifier_when_on(self) -> None:
+        """CR-15: Lingua detection is not the translator."""
+        r = detail_rig(True)
+        r.telemetry.model_call(
+            record(
+                operation="detect",
+                provider="lingua",
+                outcome="invalid_response",
+                http_status=None,
+                exception_type="RuntimeError",
+            )
+        )
+        (line,) = r.events
+        assert (line["component"], line["exception_type"]) == ("classifier", "RuntimeError")
+
+    def test_a_model_call_exception_class_is_not_logged_when_off(self) -> None:
+        r = detail_rig(False)
+        r.telemetry.model_call(
+            record(outcome="timeout", http_status=None, exception_type="TimeoutError")
+        )
+        (line,) = r.events
+        assert "exception_type" not in line and "component" not in line
+
+    def test_an_exception_class_outside_the_safe_shape_is_dropped(self) -> None:
+        r = detail_rig(True)
+        r.telemetry.model_call(
+            record(outcome="timeout", http_status=None, exception_type="Bad Name: text")
+        )
+        (line,) = r.events
+        assert "exception_type" not in line
+
+    def test_an_oauth_exchange_failure_carries_slacks_code_and_the_detail(self) -> None:
+        r = detail_rig(True)
+        r.telemetry.oauth_finished(
+            outcome="exchange_failed",
+            user_id="U0ANA",
+            slack_error="bad_redirect_uri",
+            detail=FailureDetail(
+                component="slack",
+                operation="oauth.v2.access",
+                error_category="exchange_failed",
+                exception_type="SlackApiError",
+            ),
+        )
+        (line,) = r.events
+        assert line["slack_error"] == "bad_redirect_uri"
+        assert (line["component"], line["operation"], line["exception_type"]) == (
+            "slack",
+            "oauth.v2.access",
+            "SlackApiError",
+        )
+
+    def test_an_oauth_exchange_failure_keeps_slacks_code_when_off(self) -> None:
+        r = detail_rig(False)
+        r.telemetry.oauth_finished(
+            outcome="exchange_failed", user_id="U0ANA", slack_error="invalid_code", detail=None
+        )
+        (line,) = r.events
+        assert line["slack_error"] == "invalid_code"
+        assert "component" not in line
 
     def test_a_posting_disabled_send_names_the_settings_when_on(self) -> None:
         r = detail_rig(True)
@@ -1143,17 +1207,14 @@ class TestErrorDetail:
 class TestPostingOff:
     def test_the_startup_line_names_settings_only(self) -> None:
         r = rig()
-        r.telemetry.startup_posting_off(missing=["TOKENS_URI", "SLACK_CLIENT_ID"], part="posting")
+        r.telemetry.startup_posting_off(missing=["TOKENS_URI", "SLACK_CLIENT_ID"])
         (line,) = r.events
         assert line["event"] == "startup.posting_off"
         assert line["level"] == "WARNING"
-        assert line["outcome"] == "posting"
         assert line["missing_settings"] == ["TOKENS_URI", "SLACK_CLIENT_ID"]
 
     def test_anything_that_is_not_a_known_setting_name_is_dropped(self) -> None:
         r = rig()
-        r.telemetry.startup_posting_off(
-            missing=["TOKENS_URI", "file:///Users/someone", "xoxp-1"], part="posting"
-        )
+        r.telemetry.startup_posting_off(missing=["TOKENS_URI", "file:///Users/someone", "xoxp-1"])
         (line,) = r.events
         assert line["missing_settings"] == ["TOKENS_URI"]

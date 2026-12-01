@@ -39,6 +39,8 @@ class SlackOAuth:
     async def exchange(self, code: str) -> OAuthGrant:
         failed = False
         answer: Any = None
+        exception_type: str | None = None
+        slack_error: str | None = None
         try:
             async with asyncio.timeout(CALL_LIMIT):
                 answer = await self._client.oauth_v2_access(
@@ -47,12 +49,17 @@ class SlackOAuth:
                     code=code,
                     redirect_uri=self._redirect_url,
                 )
-        except Exception:
+        except Exception as error:
             failed = True
+            exception_type = type(error).__name__
+            # An `ok: false` answer: keep Slack's error code only (B-01 M1).
+            slack_error = _error_code(getattr(getattr(error, "response", None), "data", None))
         # Raised outside the handler, so the library's exception never rides along.
         grant = None if failed else _grant_of(answer)
         if grant is None:
-            raise OAuthExchangeFailed
+            if not failed:
+                slack_error = _error_code(getattr(answer, "data", answer))
+            raise OAuthExchangeFailed(slack_error=slack_error, exception_type=exception_type)
         return grant
 
     async def revoke(self, token: UserToken) -> bool:
@@ -87,6 +94,13 @@ def _grant_of(answer: Any) -> OAuthGrant | None:
         token_type=cast(str, token_type),
         scope=tuple(part.strip() for part in cast(str, scope).split(",") if part.strip()),
     )
+
+
+def _error_code(data: object) -> str | None:
+    """Slack's `error` field when it is a short code; the telemetry checks its shape again."""
+    found = _object(data)
+    code = found.get("error") if found is not None else None
+    return code if isinstance(code, str) and 0 < len(code) <= 80 else None
 
 
 def _object(value: object) -> dict[str, Any] | None:

@@ -81,16 +81,17 @@ class LinguaClassifier:
     async def detect(self, text: str, candidates: Sequence[LanguageCandidate]) -> Detection:
         started = self._clock.now()
         failure: ModelErrorCategory | None = None
+        cause: str | None = None  # B-01 L1: the class name only; the message can quote the text
         ranked: Sequence[tuple[str, float]] = ()
         try:
             async with asyncio.timeout(self._timeout):
                 ranked = await asyncio.get_running_loop().run_in_executor(
                     self._executor, self._rank, text
                 )
-        except TimeoutError:
-            failure = ModelErrorCategory.TIMEOUT
-        except Exception:
-            failure = ModelErrorCategory.INVALID_RESPONSE
+        except TimeoutError as error:
+            failure, cause = ModelErrorCategory.TIMEOUT, type(error).__name__
+        except Exception as error:
+            failure, cause = ModelErrorCategory.INVALID_RESPONSE, type(error).__name__
         # Raised outside the handlers so the detector's own exception, which can quote the
         # text, is not attached to it.
         outcome = "ok" if failure is None else failure.value
@@ -106,10 +107,11 @@ class LinguaClassifier:
                 input_chars=len(text),
                 prompt_tokens=None,
                 completion_tokens=None,
+                exception_type=cause,
             )
         )
         if failure is not None:
-            raise ModelError(failure, "detect")
+            raise ModelError(failure, "detect", exception_type=cause)
         return _with_script(_to_detection(ranked, candidates), text)
 
     def _rank(self, text: str) -> Sequence[tuple[str, float]]:

@@ -477,6 +477,7 @@ class OpenAITranslator:
                 error.category.value,
                 error.http_status,
                 provider_error=error.provider_error,
+                exception_type=error.exception_type,
             )
             raise
         self._record(
@@ -518,18 +519,21 @@ class OpenAITranslator:
         headers = {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
         failure: ModelErrorCategory | None = None
         response: httpx.Response | None = None
+        cause: str | None = None  # B-01 L1: the exception's class name, never its message
         try:
             async with asyncio.timeout(self._timeout):
                 response = await self._client.post(self._url, json=body, headers=headers)
-        except (TimeoutError, httpx.TimeoutException):
-            failure = ModelErrorCategory.TIMEOUT
-        except httpx.DecodingError:
-            failure = ModelErrorCategory.INVALID_RESPONSE
-        except httpx.HTTPError:
-            failure = ModelErrorCategory.UNAVAILABLE
+        except (TimeoutError, httpx.TimeoutException) as error:
+            failure, cause = ModelErrorCategory.TIMEOUT, type(error).__name__
+        except httpx.DecodingError as error:
+            failure, cause = ModelErrorCategory.INVALID_RESPONSE, type(error).__name__
+        except httpx.HTTPError as error:
+            failure, cause = ModelErrorCategory.UNAVAILABLE, type(error).__name__
         # Raised outside the handlers above so no provider or transport exception rides along.
         if response is None:
-            raise ModelError(failure or ModelErrorCategory.UNAVAILABLE, "translate")
+            raise ModelError(
+                failure or ModelErrorCategory.UNAVAILABLE, "translate", exception_type=cause
+            )
 
         status = response.status_code
         retry_after = _parse_retry_after(response.headers.get("retry-after"))
@@ -560,16 +564,17 @@ class OpenAITranslator:
         try:
             reply = _read_reply(response) if 200 <= status < 300 else None
             filtered = reply is None and _was_content_filtered(response)
-        except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+        except (TypeError, ValueError, AttributeError, KeyError, IndexError) as error:
             # Whatever shape the provider sends, an unreadable answer is an invalid response,
             # so the one retry applies instead of an unexpected exception escaping.
-            reply = None
+            reply, cause = None, type(error).__name__
         if reply is None:
             raise ModelError(
                 ModelErrorCategory.INVALID_RESPONSE,
                 "translate",
                 status,
                 provider_error="content_filtered" if filtered else "unknown",
+                exception_type=cause,
             )
         return reply
 
@@ -583,6 +588,7 @@ class OpenAITranslator:
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
         provider_error: ProviderError | None = None,
+        exception_type: str | None = None,
     ) -> None:
         self._telemetry.model_call(
             ModelCallRecord(
@@ -599,5 +605,6 @@ class OpenAITranslator:
                 prompt_version=self._prompt.version,
                 provider_error=provider_error,
                 purpose=self._prompt.purpose,
+                exception_type=exception_type,
             )
         )

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from tests.integration.conftest import SETTINGS
 from tests.integration.test_reply import KOREAN, REPLY, ReplyHarness, draft_click, preview
 from tests.support.fake_ports import (
@@ -22,7 +23,7 @@ from tests.support.fake_slack import FakeSlackServer
 from tests.support.payloads import CHANNEL, MEMBER
 
 from slack_translator.delivery.app import Overrides, create_app
-from slack_translator.delivery.settings import Settings
+from slack_translator.delivery.settings import Settings, config_hints
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.languages import LanguageCode
 from slack_translator.domain.ports import Telemetry
@@ -35,6 +36,10 @@ OAUTH = {
     "OAUTH_STATE_SECRET": "s" * 40,
 }
 DETAIL_FIELDS = ("component", "backend", "object_exists")
+POSTING_OFF_TEXT = (
+    "Sending from this preview is turned off. To post your message, copy the translation under "
+    "“Message to send” and send it in the conversation shown below."
+)
 
 
 async def harness(environ: Mapping[str, str], telemetry: Telemetry | None = None) -> ReplyHarness:
@@ -95,7 +100,8 @@ async def test_without_a_token_store_the_preview_has_no_send_and_says_posting_is
 
     shown = r.ephemerals()[-1]
     assert "draft_send" not in action_ids(shown)
-    assert "Posting as you isn’t set up for loomit Translator" in shown["text"]
+    assert POSTING_OFF_TEXT in shown["text"]
+    assert any(b.get("text", {}).get("text") == POSTING_OFF_TEXT for b in shown.get("blocks", []))
     assert f"Message to send · Korean\n{KOREAN}" in shown["text"]
 
 
@@ -111,7 +117,8 @@ async def test_a_send_click_without_a_token_store_is_posting_disabled_not_store_
     assert sends(r) == ["posting_disabled"]
     assert r.slack.member_posts() == []
     shown = r.ephemerals()[-1]
-    assert "Posting as you isn’t set up for loomit Translator" in shown["text"]
+    assert POSTING_OFF_TEXT in shown["text"]
+    assert any(b.get("text", {}).get("text") == POSTING_OFF_TEXT for b in shown.get("blocks", []))
     assert "draft_send" not in action_ids(shown)
 
 
@@ -123,7 +130,6 @@ async def test_startup_says_posting_as_a_member_is_off_and_names_the_missing_set
 
     (line,) = r.telemetry.named("startup_posting_off")
     assert line.fields == {
-        "part": "posting",
         "missing": (
             "TOKENS_URI",
             "SLACK_CLIENT_ID",
@@ -134,15 +140,14 @@ async def test_startup_says_posting_as_a_member_is_off_and_names_the_missing_set
     }
 
 
-async def test_startup_says_authorization_is_off_when_only_the_token_store_is_set(
-    tmp_path: Path, stop: list[ReplyHarness]
-) -> None:
-    r = await harness({"TOKENS_URI": f"file://{tmp_path / 'tokens.json'}"})
-    stop.append(r)
+def test_a_token_store_without_the_oauth_settings_is_refused_at_startup(tmp_path: Path) -> None:
+    """B-01 L2: all or none. TOKENS_URI alone would leave members unable to ever authorize."""
+    with pytest.raises(ValidationError) as caught:
+        Settings.from_environ({**SETTINGS, "TOKENS_URI": f"file://{tmp_path / 'tokens.json'}"})
 
-    (line,) = r.telemetry.named("startup_posting_off")
-    assert line.fields["part"] == "authorization"
-    assert line.fields["missing"] == tuple(OAUTH)
+    (hint,) = config_hints(caught.value)
+    assert hint.endswith("missing: " + ", ".join(OAUTH))
+    assert str(tmp_path) not in hint
 
 
 async def test_startup_says_nothing_when_posting_is_fully_set_up(
@@ -155,18 +160,17 @@ async def test_startup_says_nothing_when_posting_is_fully_set_up(
 
 
 async def test_the_startup_line_carries_setting_names_and_never_values(
-    tmp_path: Path, stop: list[ReplyHarness]
+    stop: list[ReplyHarness],
 ) -> None:
     lines: list[str] = []
     telemetry = LogTelemetry(app_env="development", version="test", sink=lines.append)
-    r = await harness({"TOKENS_URI": f"file://{tmp_path / 'tokens.json'}"}, telemetry)
+    r = await harness({}, telemetry)
     stop.append(r)
 
     (line,) = [json.loads(x) for x in lines if '"startup.posting_off"' in x]
     assert line["level"] == "WARNING"
-    assert line["outcome"] == "authorization"
-    assert line["missing_settings"] == list(OAUTH)
-    assert str(tmp_path) not in "\n".join(lines)
+    assert line["missing_settings"] == ["TOKENS_URI", *OAUTH]
+    assert "outcome" not in line
 
 
 # --- Cause 2 · an empty token file ------------------------------------------------------------

@@ -220,11 +220,9 @@ class Telemetry(Protocol):
 
     def startup_serving(self, *, channel_count: int) -> None: ...
 
-    def startup_posting_off(
-        self, *, missing: Sequence[str], part: Literal["posting", "authorization"]
-    ) -> None:
-        """B-01: posting as a member (no token store) or authorization (no OAuth settings) is
-        off. `missing` holds setting names only, never values."""
+    def startup_posting_off(self, *, missing: Sequence[str]) -> None:
+        """B-01: posting as a member is off (no token store). `missing` holds setting names
+        only, never values."""
         ...
 
     def channel_changed(
@@ -355,8 +353,12 @@ class Telemetry(Protocol):
             "store_failed",
         ],
         user_id: str | None,
+        slack_error: str | None = None,
+        detail: FailureDetail | None = None,
     ) -> None:
-        """MET-13 and the `oauth.finished` line. `user_id` only when the state verified."""
+        """MET-13 and the `oauth.finished` line. `user_id` only when the state verified.
+        `slack_error` is Slack's code for a refused exchange; `detail` is logged only with
+        LOG_ERROR_DETAIL on (B-01 M1)."""
         ...
 
     def reply_previewed(

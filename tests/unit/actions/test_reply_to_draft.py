@@ -582,21 +582,6 @@ async def test_no_stored_token_offers_authorization_and_keeps_the_draft() -> Non
     assert isinstance(current, Draft) and current.state == "ready"
 
 
-async def test_without_authorization_settings_the_card_says_why_there_is_no_authorize() -> None:
-    """B-01: TOKENS_URI set, the OAuth settings not. The card must not be a silent dead end."""
-    r = rig(tokens=False)
-    r.action._links = None  # type: ignore[assignment]  # SLACK_CLIENT_ID and the rest unset
-    await previewed(r)
-    r.responder.shown.clear()
-
-    await r.action.click(click("send"))
-
-    card = r.responder.shown[0]
-    assert "Authorizing isn’t set up for loomit Translator" in card.text
-    assert [e["action_id"] for e in card.blocks[-1]["elements"]] == ["draft_cancel"]
-    assert r.telemetry.named("reply_send")[0].fields["outcome"] == "auth_required"
-
-
 async def test_after_authorization_the_preview_comes_back_and_nothing_is_posted() -> None:
     r = rig(tokens=False)
     await previewed(r)

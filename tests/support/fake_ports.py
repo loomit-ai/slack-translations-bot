@@ -123,8 +123,8 @@ class RecordingTelemetry:
     def startup_serving(self, **fields: Any) -> None:
         self._record("startup_serving", **fields)
 
-    def startup_posting_off(self, *, missing: Any, part: str) -> None:
-        self._record("startup_posting_off", missing=tuple(missing), part=part)
+    def startup_posting_off(self, *, missing: Any) -> None:
+        self._record("startup_posting_off", missing=tuple(missing))
 
     def channel_changed(self, **fields: Any) -> None:
         self._record("channel_changed", **fields)

@@ -252,6 +252,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _authorization_is_all_or_none(self) -> Self:
+        """CFG-18 to CFG-22: posting as a member needs all five settings, or none (B-01 L2)."""
         parts = {
             "SLACK_CLIENT_ID": self.slack_client_id,
             "SLACK_CLIENT_SECRET": self.slack_client_secret,
@@ -259,7 +260,10 @@ class Settings(BaseSettings):
             "OAUTH_STATE_SECRET": self.oauth_state_secret,
         }
         given = [key for key, value in parts.items() if value is not None]
-        if given and (len(given) != len(parts) or self.tokens_uri is None):
+        # B-01 L2: TOKENS_URI alone is a partial setup too; nobody could ever authorize.
+        if (given or self.tokens_uri is not None) and (
+            len(given) != len(parts) or self.tokens_uri is None
+        ):
             missing = [key for key, value in parts.items() if value is None]
             if self.tokens_uri is None:
                 missing.insert(0, "TOKENS_URI")
@@ -277,16 +281,6 @@ class Settings(BaseSettings):
         if value and info.data.get("app_env") not in ("development", "staging"):
             raise ValueError("on is accepted only when APP_ENV is development or staging")
         return value
-
-    def missing_authorization_settings(self) -> tuple[str, ...]:
-        """B-01: the OAuth settings that are unset, by name."""
-        parts = {
-            "SLACK_CLIENT_ID": self.slack_client_id,
-            "SLACK_CLIENT_SECRET": self.slack_client_secret,
-            "OAUTH_REDIRECT_URL": self.oauth_redirect_url,
-            "OAUTH_STATE_SECRET": self.oauth_state_secret,
-        }
-        return tuple(key for key, value in parts.items() if value is None)
 
     @model_validator(mode="after")
     def _s3_needs_its_key(self) -> Self:

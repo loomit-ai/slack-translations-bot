@@ -80,8 +80,11 @@ class ModelError(Exception):
         http_status: int | None = None,
         retry_after: float | None = None,
         provider_error: ProviderError | None = None,
+        exception_type: str | None = None,
     ) -> None:
         super().__init__(_MODEL_ERROR_SENTENCES[category])
+        # B-01 L1: the class name of the transport or parser exception, never its message.
+        self.exception_type = exception_type
         self.category = category
         self.operation = operation
         self.http_status = http_status
@@ -111,9 +114,10 @@ class ModelCallRecord:
     prompt_version: str | None = None  # set by the adapter that owns the prompt (CR-06)
     provider_error: ProviderError | None = None  # failed translate calls that got an answer
     purpose: Purpose = "read"  # what the call was for (CR-13); detection counts as reading
+    exception_type: str | None = None  # B-01 L1: class name only, for LOG_ERROR_DETAIL
 
 
-Component = Literal["token_store", "translator", "slack", "settings"]
+Component = Literal["token_store", "translator", "classifier", "slack", "settings"]
 
 
 @dataclass(frozen=True, slots=True)

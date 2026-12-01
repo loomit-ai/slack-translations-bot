@@ -338,6 +338,7 @@ async def test_a_slow_detection_times_out_and_the_next_one_works(
         await adapter.aclose()
 
     assert [r.outcome for r in recorder.records] == ["timeout", "ok"]
+    assert [r.exception_type for r in recorder.records] == ["TimeoutError", None]  # B-01 L1
 
 
 async def test_a_detector_failure_is_an_invalid_response_without_the_text(
@@ -361,6 +362,7 @@ async def test_a_detector_failure_is_an_invalid_response_without_the_text(
     assert error.__cause__ is None
     assert error.__context__ is None
     assert [r.outcome for r in recorder.records] == ["invalid_response"]
+    assert recorder.records[0].exception_type == "RuntimeError"  # B-01 L1
     assert marker not in repr(recorder.records)
 
 
