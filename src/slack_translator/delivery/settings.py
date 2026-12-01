@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     slack_mode: Literal["socket", "http"] = "socket"
     # CFG-14
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # B-01: failure lines also carry safe detail (component, operation, error category, exception
+    # class, storage backend). on/off; refused in production, like DEBUG.
+    log_error_detail: Annotated[bool, NoDecode] = False
     # CFG-15
     port: Annotated[int, Field(ge=1024, le=65535)] = 8000
     # CFG-16
@@ -122,7 +125,7 @@ class Settings(BaseSettings):
             raise ValueError("must look like /translate: a slash, then lowercase letters, - or _")
         return value
 
-    @field_validator("back_translation", mode="before")
+    @field_validator("back_translation", "log_error_detail", mode="before")
     @classmethod
     def _on_or_off(cls, value: object) -> object:
         if not isinstance(value, str):
@@ -210,7 +213,13 @@ class Settings(BaseSettings):
         if parts.scheme == "file":
             if info.data.get("app_env") != "development":
                 raise ValueError("a file address is accepted only when APP_ENV is development")
-            if parts.netloc or not parts.path.startswith("/") or parts.path.endswith("/"):
+            if parts.netloc:
+                # file://~/x and file://dir/x put `~` or `dir` in the host part (B-01).
+                raise ValueError(
+                    "a file address has no host part: write file:/// followed by the absolute "
+                    "path (three slashes); ~ is not expanded"
+                )
+            if not parts.path.startswith("/") or parts.path.endswith("/"):
                 raise ValueError("must look like file:///absolute/path")
             return value
         raise ValueError("must be s3://bucket/key or file:///absolute/path")
@@ -251,8 +260,33 @@ class Settings(BaseSettings):
         }
         given = [key for key, value in parts.items() if value is not None]
         if given and (len(given) != len(parts) or self.tokens_uri is None):
-            raise ValueError("authorization needs " + ", ".join(parts) + " and TOKENS_URI")
+            missing = [key for key, value in parts.items() if value is None]
+            if self.tokens_uri is None:
+                missing.insert(0, "TOKENS_URI")
+            raise ValueError(
+                "authorization needs "
+                + ", ".join(parts)
+                + " and TOKENS_URI, or none of them; missing: "
+                + ", ".join(missing)
+            )
         return self
+
+    @field_validator("log_error_detail")
+    @classmethod
+    def _detail_not_in_production(cls, value: bool, info: ValidationInfo) -> bool:
+        if value and info.data.get("app_env") not in ("development", "staging"):
+            raise ValueError("on is accepted only when APP_ENV is development or staging")
+        return value
+
+    def missing_authorization_settings(self) -> tuple[str, ...]:
+        """B-01: the OAuth settings that are unset, by name."""
+        parts = {
+            "SLACK_CLIENT_ID": self.slack_client_id,
+            "SLACK_CLIENT_SECRET": self.slack_client_secret,
+            "OAUTH_REDIRECT_URL": self.oauth_redirect_url,
+            "OAUTH_STATE_SECRET": self.oauth_state_secret,
+        }
+        return tuple(key for key, value in parts.items() if value is None)
 
     @model_validator(mode="after")
     def _s3_needs_its_key(self) -> Self:
@@ -318,3 +352,17 @@ def invalid_keys(error: ValidationError) -> list[str]:
         if key not in keys:
             keys.append(key)
     return keys
+
+
+def config_hints(error: ValidationError) -> list[str]:
+    """B-01: `KEY: reason` for each rule this module states itself. Those reasons are fixed
+    sentences that never quote a value; pydantic's own messages are left out, so no input can
+    show."""
+    hints: list[str] = []
+    for item in error.errors(include_input=False, include_url=False, include_context=False):
+        if item["type"] != "value_error":
+            continue
+        key = str(item["loc"][0]).upper() if item["loc"] else "SETTINGS"
+        reason = str(item["msg"]).removeprefix("Value error, ")
+        hints.append(f"{key}: {reason}")
+    return hints

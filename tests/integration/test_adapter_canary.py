@@ -41,8 +41,11 @@ async def deliver(app: Application, payload: dict[str, Any]) -> None:
     await app.registry.drain()
 
 
+@pytest.mark.parametrize("error_detail", [False, True], ids=["detail_off", "detail_on"])
 @pytest.mark.parametrize("log_level", ["INFO", "DEBUG"])
-async def test_no_marker_reaches_a_log_line_or_a_counter(log_level: str) -> None:
+async def test_no_marker_reaches_a_log_line_or_a_counter(
+    log_level: str, error_detail: bool
+) -> None:
     source, translation, echoed, key = (
         marker("SOURCE"),
         marker("TRANSLATION"),
@@ -52,7 +55,11 @@ async def test_no_marker_reaches_a_log_line_or_a_counter(log_level: str) -> None
     text = f"{source} 파란 상자에 종이 별이 세 개 있어요."
     lines: list[str] = []
     telemetry = LogTelemetry(
-        app_env="development", version="0.1.0", log_level=log_level, sink=lines.append
+        app_env="development",
+        version="0.1.0",
+        log_level=log_level,
+        sink=lines.append,
+        error_detail=error_detail,  # B-01: LOG_ERROR_DETAIL on must stay as clean as off
     )
     slack = FakeSlackServer()
     await slack.start()
@@ -151,3 +158,9 @@ async def test_no_marker_reaches_a_log_line_or_a_counter(log_level: str) -> None
     assert bool(traced) == (log_level == "DEBUG"), "traces appear at DEBUG and only then"
     for event in traced:
         assert not {"user_id", "team_id", "exception_type", "logger"} & set(event)
+    failed_calls = [e for e in calls if e["outcome"] != "ok"]
+    assert failed_calls
+    if error_detail:
+        assert all(e["component"] == "translator" for e in failed_calls)
+    else:
+        assert not any("component" in e for e in events)

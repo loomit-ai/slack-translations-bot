@@ -24,15 +24,22 @@ REFUSED = {
 MARKERS = ("canary-", "other-marker.example", "x3mads.com", "@")
 
 
+@pytest.mark.parametrize("error_detail", [False, True], ids=["detail_off", "detail_on"])
 @pytest.mark.parametrize("log_level", ["INFO", "DEBUG"])
-async def test_no_address_or_domain_appears_in_any_log_line_or_metric(log_level: str) -> None:
+async def test_no_address_or_domain_appears_in_any_log_line_or_metric(
+    log_level: str, error_detail: bool
+) -> None:
     slack = FakeSlackServer()
     await slack.start()
     slack.add_channel(CHANNEL)
     slack.users.update({"U0SERVED": SERVED, "U0REFUSED": REFUSED})
     lines: list[str] = []
     telemetry = LogTelemetry(
-        app_env="development", version="test", log_level=log_level, sink=lines.append
+        app_env="development",
+        version="test",
+        log_level=log_level,
+        sink=lines.append,
+        error_detail=error_detail,  # B-01: LOG_ERROR_DETAIL on must stay as clean as off
     )
     app = create_app(
         Settings.from_environ(SETTINGS),

@@ -33,10 +33,16 @@ class VersionConflict(Exception):
 
 
 class StorageFailure(Exception):
-    """The storage could not be read or written. The message is fixed."""
+    """The storage could not be read or written. The message is fixed.
 
-    def __init__(self) -> None:
+    `exception_type` (the class name of the cause) and `exists` (whether the object is there, when
+    known) are for LOG_ERROR_DETAIL; neither can carry a path, a key or the storage's answer.
+    """
+
+    def __init__(self, *, exception_type: str | None = None, exists: bool | None = None) -> None:
         super().__init__("the token storage failed")
+        self.exception_type = exception_type
+        self.exists = exists
 
 
 class StorageConfigError(Exception):
@@ -44,6 +50,11 @@ class StorageConfigError(Exception):
 
 
 class TokenObjectStorage(Protocol):
+    @property
+    def backend(self) -> str:
+        """`file` or `s3`, for LOG_ERROR_DETAIL."""
+        ...
+
     def read(self) -> StoredObject | None:
         """The object, or None when it does not exist yet. Raises `StorageFailure`."""
         ...
@@ -61,6 +72,10 @@ class LocalFileStorage:
     file is not encrypted: it is for development, and the path must not be tracked by git.
     """
 
+    @property
+    def backend(self) -> str:
+        return "file"
+
     def __init__(self, path: Path) -> None:
         if not path.is_absolute():
             raise StorageConfigError("the token file path must be absolute")
@@ -73,9 +88,17 @@ class LocalFileStorage:
             data = self._path.read_bytes()
         except FileNotFoundError:
             return None
-        except OSError:
-            raise StorageFailure from None
+        except OSError as error:
+            raise StorageFailure(
+                exception_type=type(error).__name__, exists=self._exists()
+            ) from None
         return StoredObject(data, _hash(data))
+
+    def _exists(self) -> bool | None:
+        try:
+            return self._path.exists()
+        except OSError:
+            return None
 
     def write(self, data: bytes, expected_version: str | None) -> str:
         with self._lock:
@@ -85,8 +108,8 @@ class LocalFileStorage:
             try:
                 self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 handle, temporary = tempfile.mkstemp(dir=self._path.parent, prefix=".tokens-")
-            except OSError:
-                raise StorageFailure from None
+            except OSError as error:
+                raise StorageFailure(exception_type=type(error).__name__) from None
             try:
                 with os.fdopen(handle, "wb") as out:
                     os.fchmod(out.fileno(), 0o600)
@@ -94,10 +117,10 @@ class LocalFileStorage:
                     out.flush()
                     os.fsync(out.fileno())
                 os.replace(temporary, self._path)
-            except OSError:
+            except OSError as error:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary)
-                raise StorageFailure from None
+                raise StorageFailure(exception_type=type(error).__name__) from None
             return _hash(data)
 
 
@@ -136,6 +159,10 @@ class S3Storage:
     version and answers 412. The version is the object's ETag, treated as opaque.
     """
 
+    @property
+    def backend(self) -> str:
+        return "s3"
+
     def __init__(self, client: Any, bucket: str, key: str, kms_key_id: str) -> None:
         self._client = client
         self._bucket = bucket
@@ -150,7 +177,7 @@ class S3Storage:
         except Exception as error:
             if _error_code(error) in _MISSING_CODES:
                 return None
-            raise StorageFailure from None
+            raise StorageFailure(exception_type=type(error).__name__) from None
         return StoredObject(bytes(data), version)
 
     def write(self, data: bytes, expected_version: str | None) -> str:
@@ -172,7 +199,7 @@ class S3Storage:
         except Exception as error:
             if _error_code(error) in _CONFLICT_CODES:
                 raise VersionConflict from None
-            raise StorageFailure from None
+            raise StorageFailure(exception_type=type(error).__name__) from None
 
 
 def _error_code(error: Exception) -> str:

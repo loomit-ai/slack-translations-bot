@@ -227,13 +227,18 @@ async def test_nothing_the_member_wrote_reaches_a_log_line(r: ReplyHarness) -> N
         assert secret not in logged
 
 
+@pytest.mark.parametrize("error_detail", [False, True], ids=["detail_off", "detail_on"])
 @pytest.mark.parametrize("level", ["INFO", "DEBUG"])
-async def test_the_real_log_carries_no_reply_text_or_token(level: str) -> None:
+async def test_the_real_log_carries_no_reply_text_or_token(level: str, error_detail: bool) -> None:
     from slack_translator.infrastructure.telemetry import LogTelemetry
 
     lines: list[str] = []
     telemetry = LogTelemetry(
-        app_env="development", version="test", log_level=level, sink=lines.append
+        app_env="development",
+        version="test",
+        log_level=level,
+        sink=lines.append,
+        error_detail=error_detail,
     )
     slack = FakeSlackServer()
     await slack.start()

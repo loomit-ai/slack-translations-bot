@@ -32,13 +32,14 @@ class FakeObjectStorage:
     fail_writes: int = 0
     conflicts: int = 0
     threads: list[str] = field(default_factory=list)
+    backend: str = "fake"
 
     def read(self) -> StoredObject | None:
         self.threads.append(threading.current_thread().name)
         self.reads += 1
         if self.fail_reads:
             self.fail_reads -= 1
-            raise StorageFailure
+            raise StorageFailure(exception_type="OSError")
         if self.data is None or self.version is None:
             return None
         return StoredObject(self.data, self.version)

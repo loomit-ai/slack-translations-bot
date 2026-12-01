@@ -111,8 +111,12 @@ class SlackDraftPresenter:
         *,
         verify_button: bool,
         command: str = "/translate",
+        posting: bool = True,
     ) -> None:
         self._languages = tuple(languages)
+        # B-01: False when posting as a member is not set up (no token store). The preview then
+        # has no Send, which could never work, and says why.
+        self._posting = posting
         self._command = command  # CFG-25: the installed environment's command name
         self._read_language = read_language
         self._verify_button = verify_button  # CFG-24 only shows or hides it (decision 6)
@@ -159,8 +163,11 @@ class SlackDraftPresenter:
             card.line(_rejection_text(rejection), plain=True)
         if permission_unchecked:
             card.line(_permission_unchecked(draft), plain=True)
+        if not self._posting:
+            card.line(POSTING_OFF, plain=True, block_id="preview_posting_off")
         self._destination(card, draft, thread_link)
-        card.line(f"Posting as <@{draft.owner_id}>", block_id="preview_sender")
+        if self._posting:
+            card.line(f"Posting as <@{draft.owner_id}>", block_id="preview_sender")
         card.text("preview_original", "Your original", draft.source_text)
         label = f"Message to send · {target_name(draft.target, self._languages)}"
         if draft.edited:
@@ -174,7 +181,7 @@ class SlackDraftPresenter:
         editable = len(outbound_text(draft)) <= MAX_INPUT_CHARS
         if not editable:
             card.line(TOO_LONG_TO_EDIT, plain=True)
-        buttons = [(SEND, "Send", True)]
+        buttons = [(SEND, "Send", True)] if self._posting else []
         if self._verify_button:
             buttons.append((VERIFY, "Verify translation", False))
         if editable:
@@ -224,6 +231,10 @@ class SlackDraftPresenter:
             "After authorization, review this reply and choose Send.",
             plain=True,
         )
+        if link is None:
+            # B-01: no Authorize button (the OAuth settings are unset); say so instead of a
+            # silent dead end.
+            card.line(AUTHORIZATION_OFF, plain=True)
         return self._authorize_actions(card, draft, link)
 
     def save_failed(self, draft: Draft, link: str | None) -> PrivateMessage:
@@ -457,6 +468,14 @@ DRAFT_GONE: Final = (
     "before starting a new draft."
 )
 TOO_LONG_TO_EDIT: Final = "To change this translation, shorten your original reply."
+AUTHORIZATION_OFF: Final = (
+    f"Authorizing isn’t set up for {APP_NAME}, so there is no Authorize button. Ask the person "
+    "who runs it to set it up, or copy the translation and post it yourself."
+)
+POSTING_OFF: Final = (
+    f"Posting as you isn’t set up for {APP_NAME}, so this can’t be sent from here. Copy the "
+    "translation and post it yourself."
+)
 PERMISSION_UNCHECKED: Final = (
     "We couldn’t check your permission to post. Wait a moment, then choose Send on your preview."
 )

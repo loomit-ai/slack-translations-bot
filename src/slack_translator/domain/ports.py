@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import Literal, Protocol
 
 from slack_translator.domain.detection import Detection
-from slack_translator.domain.errors import ModelCallRecord
+from slack_translator.domain.errors import FailureDetail, ModelCallRecord
 from slack_translator.domain.languages import LanguageCandidate, LanguageCode
 from slack_translator.domain.messages import (
     MessageRef,
@@ -220,6 +220,13 @@ class Telemetry(Protocol):
 
     def startup_serving(self, *, channel_count: int) -> None: ...
 
+    def startup_posting_off(
+        self, *, missing: Sequence[str], part: Literal["posting", "authorization"]
+    ) -> None:
+        """B-01: posting as a member (no token store) or authorization (no OAuth settings) is
+        off. `missing` holds setting names only, never values."""
+        ...
+
     def channel_changed(
         self, *, change: Literal["joined", "left"], channel_id: str, user_id: str | None
     ) -> None: ...
@@ -309,8 +316,10 @@ class Telemetry(Protocol):
         operation: Literal["read", "write"],
         outcome: Literal["ok", "conflict", "error"],
         error_category: str | None = None,
+        detail: FailureDetail | None = None,
     ) -> None:
-        """MET-14, and the `token_store.failed` line when the outcome is `error`."""
+        """MET-14, and the `token_store.failed` line when the outcome is `error`. `detail` is
+        logged only with LOG_ERROR_DETAIL on."""
         ...
 
     def tokens_stored(self, *, count: int) -> None:
@@ -388,6 +397,7 @@ class Telemetry(Protocol):
             "unavailable",
             "not_owner",
             "store_error",
+            "posting_disabled",
         ],
         edited: bool,
         verification: Literal["none", "running", "fresh", "failed", "stale"],
@@ -396,9 +406,11 @@ class Telemetry(Protocol):
         user_id: str | None,
         message_ts: str | None,
         slack_error: str | None,
+        detail: FailureDetail | None = None,
     ) -> None:
         """`reply.send` and MET-12: a Send or Send again ended. `user_id` is on purpose: a post in
-        someone's name must be attributable (20.12)."""
+        someone's name must be attributable (20.12). `detail` is logged only with
+        LOG_ERROR_DETAIL on."""
         ...
 
 

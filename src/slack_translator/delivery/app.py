@@ -437,11 +437,13 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
             settings.read_language,
             verify_button=settings.back_translation,
             command=settings.slash_command,
+            posting=tokens is not None,
         ),
         telemetry=telemetry,
         clock=clock,
         links=links,
     )
+    _say_if_posting_is_off(telemetry, settings, tokens, links)
     if complete is not None:
         complete.after_authorization = reply_to_draft.after_authorization
         complete.after_save_failure = reply_to_draft.after_save_failure
@@ -479,3 +481,18 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         reply_to_draft,
         drafts,
     )
+
+
+def _say_if_posting_is_off(
+    telemetry: Telemetry,
+    settings: Settings,
+    tokens: UserTokenStore | None,
+    links: SignedAuthorizationLinks | None,
+) -> None:
+    """B-01: one line at startup when posting as a member is off (no token store) or members
+    cannot authorize it (no OAuth settings). Setting names only, never values."""
+    oauth = settings.missing_authorization_settings()
+    if tokens is None:
+        telemetry.startup_posting_off(missing=("TOKENS_URI", *oauth), part="posting")
+    elif links is None:
+        telemetry.startup_posting_off(missing=oauth, part="authorization")

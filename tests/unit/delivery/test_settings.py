@@ -5,7 +5,7 @@ from collections.abc import Mapping
 import pytest
 from pydantic import ValidationError
 
-from slack_translator.delivery.settings import Settings, invalid_keys
+from slack_translator.delivery.settings import Settings, config_hints, invalid_keys
 
 SECRETS = {
     "SLACK_BOT_TOKEN": "xoxb-test-secret-bot",
@@ -416,3 +416,67 @@ def test_each_manifest_registers_its_own_command_with_escaping() -> None:
         assert 'usage_hint: \'"language" "message"\'' in block
         commands[env] = found[0]
     assert commands == {"development": "/translate-dev", "staging": "/translate-staging"}
+
+
+def hints(**overrides: str | None) -> list[str]:
+    with pytest.raises(ValidationError) as caught:
+        build(**overrides)
+    return config_hints(caught.value)
+
+
+class TestB01SetupMistakes:
+    """B-01: the mistakes that end a Send in `store_error` are refused at startup, by name."""
+
+    @pytest.mark.parametrize(
+        "uri", ["file://~/slack/tokens.json", "file://~user/tokens.json", "file://tokens.json"]
+    )
+    def test_a_file_address_with_a_host_part_is_refused_with_an_actionable_hint(
+        self, uri: str
+    ) -> None:
+        (hint,) = hints(TOKENS_URI=uri)
+        assert hint.startswith("TOKENS_URI: ")
+        assert "file:///" in hint and "~ is not expanded" in hint
+        assert uri not in hint and "tokens.json" not in hint
+
+    def test_a_partial_authorization_names_the_settings_that_are_missing(self) -> None:
+        partial = {k: v for k, v in OAUTH_KEYS.items() if k not in ("OAUTH_STATE_SECRET",)}
+        (hint,) = hints(**partial)
+        assert hint.endswith("missing: OAUTH_STATE_SECRET")
+        assert "client-secret-value" not in hint
+
+    def test_authorization_without_a_token_store_names_tokens_uri(self) -> None:
+        partial = {k: v for k, v in OAUTH_KEYS.items() if k != "TOKENS_URI"}
+        (hint,) = hints(**partial)
+        assert hint.endswith("missing: TOKENS_URI")
+
+    def test_hints_never_carry_a_value(self) -> None:
+        lines = hints(
+            SLACK_BOT_TOKEN="not-a-bot-token-secret",
+            SLACK_APP_TOKEN="not-an-app-token-secret",
+            TOKENS_URI="file://~/secret-place/tokens.json",
+        )
+        joined = "\n".join(lines)
+        for value in ("not-a-bot-token-secret", "not-an-app-token-secret", "secret-place"):
+            assert value not in joined
+        assert [line.split(":")[0] for line in lines] == [
+            "SLACK_BOT_TOKEN",
+            "SLACK_APP_TOKEN",
+            "TOKENS_URI",
+        ]
+
+
+class TestLogErrorDetail:
+    def test_off_by_default(self) -> None:
+        assert build().log_error_detail is False
+
+    @pytest.mark.parametrize(("raw", "value"), [("on", True), ("OFF", False), (" on ", True)])
+    @pytest.mark.parametrize("env", ["development", "staging"])
+    def test_on_or_off_outside_production(self, raw: str, value: bool, env: str) -> None:
+        assert build(APP_ENV=env, LOG_ERROR_DETAIL=raw).log_error_detail is value
+
+    def test_refused_in_production_like_debug(self) -> None:
+        assert rejected_keys(APP_ENV="production", LOG_ERROR_DETAIL="on") == ["LOG_ERROR_DETAIL"]
+        assert build(APP_ENV="production", LOG_ERROR_DETAIL="off").log_error_detail is False
+
+    def test_anything_else_is_rejected(self) -> None:
+        assert rejected_keys(LOG_ERROR_DETAIL="true") == ["LOG_ERROR_DETAIL"]

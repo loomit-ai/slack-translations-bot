@@ -38,7 +38,12 @@ class AdaptersNotAvailable(RuntimeError):
 
 
 def build_telemetry(settings: Settings) -> Telemetry:
-    return LogTelemetry(app_env=settings.app_env, version=__version__, log_level=settings.log_level)
+    return LogTelemetry(
+        app_env=settings.app_env,
+        version=__version__,
+        log_level=settings.log_level,
+        error_detail=settings.log_error_detail,
+    )
 
 
 def build_classifier(settings: Settings, telemetry: Telemetry, clock: Clock) -> LanguageClassifier:

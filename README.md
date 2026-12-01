@@ -24,7 +24,31 @@ make check     # lint, format check, pyright, import-linter, FF-02 guard, tests
 
 All configuration comes from environment variables. `.env.example` lists every key; section 6 of
 the Architecture contract explains each one. A rejected value stops the process with exit code 1
-and a list of key names. Values are never printed.
+and a list of key names, each with the rule it broke (for example, `TOKENS_URI: a file address has
+no host part …`). Values are never printed.
+
+### Logs
+
+`LOG_LEVEL` (`DEBUG`, `INFO`, `WARNING`, `ERROR`; default `INFO`) filters the JSON log lines on
+standard output. `DEBUG` adds per-step trace lines and is refused in production.
+
+`LOG_ERROR_DETAIL` (`on` or `off`; default `off`) adds safe detail to every failure line, so the log
+says which part failed and why without a second run:
+
+- `component`: `token_store`, `translator`, `slack` or `settings`
+- `operation`: for example `read`, `write` or the Slack method
+- `error_category`: for example `invalid_object`, `other_workspace`, `storage_failed`, `timeout`
+- `exception_type`: the exception's class name, for example `JSONDecodeError`
+- for the token store, `backend` (`file` or `s3`) and `object_exists`
+- for Slack, Slack's own error code in `slack_error` (`not_authed`, `missing_scope`,
+  `channel_not_found`, …)
+
+It never adds message text, tokens, secrets, emails or file paths. Like `DEBUG`, `on` is refused in
+production. To see why a Send failed, run with `LOG_LEVEL=DEBUG LOG_ERROR_DETAIL=on`.
+
+At startup the bot logs one `startup.posting_off` warning when posting as a member is off
+(`TOKENS_URI` unset) or members cannot authorize it (the OAuth settings unset), naming the missing
+settings. With posting off, previews have no Send and say that posting isn't set up.
 
 ## Let members post replies in their own name (0.3)
 
@@ -35,8 +59,11 @@ member's browser back to the bot's callback, which stores the token and shows a 
 Set all of `TOKENS_URI`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `OAUTH_REDIRECT_URL` and
 `OAUTH_STATE_SECRET` (see `.env.example`), or none of them. Tokens are kept in one object:
 
-- **Development:** `TOKENS_URI=file:///absolute/path/tokens.json`. The file is owner-only, not
-  encrypted, and must be outside the repository or ignored by git.
+- **Development:** `TOKENS_URI=file:///absolute/path/tokens.json`, with three slashes and the full
+  path: `~` is not expanded, and `file://~/tokens.json` is refused at startup. The file may be
+  missing or empty; the bot creates it on the first authorization. It is owner-only, not encrypted,
+  and must be outside the repository or ignored by git. A token file written for another Slack
+  workspace is never read or overwritten: move it away or point `TOKENS_URI` at a new file.
 - **Staging and production:** `TOKENS_URI=s3://bucket/key` and `KMS_KEY_ID`. The object is written
   with SSE-KMS and conditional writes. The bot's role needs `s3:GetObject` and `s3:PutObject` on the
   object, `s3:ListBucket` on its prefix, and `kms:Decrypt` and `kms:GenerateDataKey` on the key.

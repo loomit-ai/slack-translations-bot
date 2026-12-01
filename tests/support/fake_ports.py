@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from slack_translator.domain.detection import Detection
-from slack_translator.domain.errors import ModelCallRecord, TokenStoreUnavailable
+from slack_translator.domain.errors import FailureDetail, ModelCallRecord, TokenStoreUnavailable
 from slack_translator.domain.languages import LanguageCandidate, LanguageCode
 from slack_translator.domain.tokens import UserToken
 
@@ -122,6 +122,9 @@ class RecordingTelemetry:
 
     def startup_serving(self, **fields: Any) -> None:
         self._record("startup_serving", **fields)
+
+    def startup_posting_off(self, *, missing: Any, part: str) -> None:
+        self._record("startup_posting_off", missing=tuple(missing), part=part)
 
     def channel_changed(self, **fields: Any) -> None:
         self._record("channel_changed", **fields)
@@ -259,6 +262,14 @@ class FakeUserTokenStore:
     def __init__(self) -> None:
         self.tokens: dict[str, UserToken] = {}
         self.fail_get = False
+        self.failure_detail = FailureDetail(
+            component="token_store",
+            operation="read",
+            error_category="storage_failed",
+            exception_type="OSError",
+            backend="file",
+            object_exists=True,
+        )
         self.fail_put = False
         self.fail_delete = False
         self.calls: list[tuple[str, str | None]] = []
@@ -266,7 +277,7 @@ class FakeUserTokenStore:
     async def get(self, user_id: str) -> UserToken | None:
         self.calls.append(("get", user_id))
         if self.fail_get:
-            raise TokenStoreUnavailable("read")
+            raise TokenStoreUnavailable("read", self.failure_detail)
         return self.tokens.get(user_id)
 
     async def put(self, user_id: str, token: UserToken) -> None:

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, cast
 
-from slack_translator.domain.errors import TokenStoreUnavailable
+from slack_translator.domain.errors import FailureDetail, TokenStoreUnavailable
 from slack_translator.domain.ports import Clock, Telemetry
 from slack_translator.domain.tokens import UserToken
 from slack_translator.infrastructure.token_storage import (
@@ -40,7 +40,13 @@ class _Entry:
 
 
 class _InvalidObject(Exception):
-    pass
+    """`category` is `invalid_object`, or `other_workspace` for a valid object of another team.
+    `cause` is the class name of the parser's exception, if one was raised."""
+
+    def __init__(self, category: str = "invalid_object", cause: str | None = None) -> None:
+        super().__init__(category)
+        self.category = category
+        self.cause = cause
 
 
 def _utc_now() -> datetime:
@@ -65,6 +71,7 @@ class ObjectTokenStore:
         self._version: str | None = None
         self._loaded = False
         self._failed_at: float | None = None
+        self._last_failure: FailureDetail | None = None
         self._lock = asyncio.Lock()
 
     async def start(self, team_id: str) -> None:
@@ -113,41 +120,50 @@ class ObjectTokenStore:
             return
         now = self._clock.now()
         if self._failed_at is not None and now - self._failed_at < RETRY_LOAD_AFTER:
-            raise TokenStoreUnavailable("read")
+            # Inside the pause the cause is still the last read's (B-01).
+            raise TokenStoreUnavailable("read", self._last_failure)
         await self._load()
 
     async def _load(self) -> None:
         try:
             version, entries = await self._read()
-        except TokenStoreUnavailable:
+        except TokenStoreUnavailable as error:
             self._failed_at = self._clock.now()
+            self._last_failure = error.detail
             raise
         self._version, self._entries = version, entries
         self._loaded = True
         self._failed_at = None
+        self._last_failure = None
         self._telemetry.tokens_stored(count=len(entries))
 
     async def _read(self) -> tuple[str | None, dict[str, _Entry]]:
-        """One read of the object. A missing object is an empty store. An object that fails
-        validation or names another workspace is unreadable."""
+        """One read of the object. A missing object, or one with no content at all (an empty file
+        someone created by hand, B-01), is an empty store. An object that fails validation or names
+        another workspace is unreadable."""
         # Raised outside the handlers, so no storage exception rides along as context.
-        failure: str | None = None
+        failure: FailureDetail | None = None
         stored: StoredObject | None = None
         entries: dict[str, _Entry] = {}
         try:
             stored = await asyncio.to_thread(self._storage.read)
-        except StorageFailure:
-            failure = "storage_failed"
-        if failure is None and stored is not None:
+        except StorageFailure as error:
+            failure = self._detail(
+                "read", "storage_failed", error.exception_type, exists=error.exists
+            )
+        if failure is None and stored is not None and stored.data.strip():
             try:
                 entries = self._parse(stored.data)
-            except _InvalidObject:
-                failure = "invalid_object"
+            except _InvalidObject as error:
+                failure = self._detail("read", error.category, error.cause, exists=True)
         if failure is not None:
             self._telemetry.token_store_call(
-                operation="read", outcome="error", error_category=failure
+                operation="read",
+                outcome="error",
+                error_category=failure.error_category,
+                detail=failure,
             )
-            raise TokenStoreUnavailable("read")
+            raise TokenStoreUnavailable("read", failure)
         self._telemetry.token_store_call(operation="read", outcome="ok")
         return (stored.version if stored is not None else None), entries
 
@@ -166,33 +182,49 @@ class ObjectTokenStore:
                 if attempt == 2:
                     break
                 self._version, self._entries = await self._read()
+            failure = self._detail("write", "conflict_twice", None, exists=True)
             self._telemetry.token_store_call(
-                operation="write", outcome="error", error_category="conflict_twice"
+                operation="write", outcome="error", error_category="conflict_twice", detail=failure
             )
-            raise TokenStoreUnavailable("write")
+            raise TokenStoreUnavailable("write", failure)
 
     async def _try_write(self, entries: dict[str, _Entry]) -> Literal["ok", "conflict"]:
         data = self._serialize(entries)
-        conflict = failed = False
+        conflict = False
+        failure: FailureDetail | None = None
         version = ""
         try:
             version = await asyncio.to_thread(self._storage.write, data, self._version)
         except VersionConflict:
             conflict = True
-        except StorageFailure:
-            failed = True
+        except StorageFailure as error:
+            failure = self._detail(
+                "write", "storage_failed", error.exception_type, exists=error.exists
+            )
         if conflict:
             self._telemetry.token_store_call(operation="write", outcome="conflict")
             return "conflict"
-        if failed:
+        if failure is not None:
             self._telemetry.token_store_call(
-                operation="write", outcome="error", error_category="storage_failed"
+                operation="write", outcome="error", error_category="storage_failed", detail=failure
             )
-            raise TokenStoreUnavailable("write")
+            raise TokenStoreUnavailable("write", failure)
         self._telemetry.token_store_call(operation="write", outcome="ok")
         self._entries, self._version = entries, version
         self._telemetry.tokens_stored(count=len(entries))
         return "ok"
+
+    def _detail(
+        self, operation: str, category: str, exception_type: str | None, *, exists: bool | None
+    ) -> FailureDetail:
+        return FailureDetail(
+            component="token_store",
+            operation=operation,
+            error_category=category,
+            exception_type=exception_type,
+            backend=self._storage.backend,
+            object_exists=exists,
+        )
 
     def _serialize(self, entries: dict[str, _Entry]) -> bytes:
         document = {
@@ -212,13 +244,16 @@ class ObjectTokenStore:
     def _parse(self, data: bytes) -> dict[str, _Entry]:
         try:
             document = _as_object(json.loads(data))
-        except ValueError:
-            raise _InvalidObject from None
+        except ValueError as error:
+            raise _InvalidObject(cause=type(error).__name__) from None
         if document is None or document.get("schemaVersion") != SCHEMA_VERSION:
             raise _InvalidObject
         team = document.get("teamId")
-        if not isinstance(team, str) or not _TEAM_ID.fullmatch(team) or team != self._team_id:
+        if not isinstance(team, str) or not _TEAM_ID.fullmatch(team):
             raise _InvalidObject
+        if team != self._team_id:
+            # A valid object of another workspace: never read or overwritten, but named (B-01).
+            raise _InvalidObject("other_workspace")
         tokens = _as_object(document.get("tokens"))
         if tokens is None:
             raise _InvalidObject

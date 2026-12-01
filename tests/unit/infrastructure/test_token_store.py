@@ -318,3 +318,84 @@ class TestNothingLeaks:
         assert raised.value.__cause__ is None and raised.value.__context__ is None
         assert all(SECRET_A not in text and SECRET_B not in text for text in seen)
         assert ANA not in repr(telemetry.named("token_store_call"))
+
+
+class TestB01EmptyAndDetail:
+    """B-01: an empty object is an empty store; a failure says which part failed and how."""
+
+    @pytest.mark.parametrize("empty", [b"", b"  \n", b"\n"])
+    async def test_an_empty_object_is_an_empty_store_and_the_first_put_writes_on_it(
+        self, empty: bytes
+    ) -> None:
+        storage = FakeObjectStorage()
+        storage.external_write(empty)
+        store, _, telemetry, _ = make(storage)
+        await store.start(TEAM)
+
+        assert await store.get(ANA) is None
+        assert outcomes(telemetry, "read") == ["ok"]
+
+        await store.put(ANA, UserToken(SECRET_A))
+        assert storage.data is not None and json.loads(storage.data)["teamId"] == TEAM
+
+    @pytest.mark.parametrize(
+        ("bad", "category", "exception"),
+        [
+            (b"not json", "invalid_object", "JSONDecodeError"),
+            (b"[]", "invalid_object", None),
+            (b'{"schemaVersion":1,"teamId":"T0OTHER","tokens":{}}', "other_workspace", None),
+        ],
+    )
+    async def test_an_unreadable_object_carries_its_detail(
+        self, bad: bytes, category: str, exception: str | None
+    ) -> None:
+        storage = FakeObjectStorage()
+        storage.external_write(bad)
+        store, _, telemetry, _ = make(storage)
+        await store.start(TEAM)
+
+        with pytest.raises(TokenStoreUnavailable) as caught:
+            await store.get(ANA)
+
+        detail = caught.value.detail
+        assert detail is not None
+        assert (detail.component, detail.operation, detail.error_category) == (
+            "token_store",
+            "read",
+            category,
+        )
+        assert (detail.backend, detail.object_exists, detail.exception_type) == (
+            "fake",
+            True,
+            exception,
+        )
+        failed = [e for e in telemetry.named("token_store_call") if e.fields["outcome"] == "error"]
+        assert failed[0].fields["error_category"] == category
+        assert failed[0].fields["detail"] == detail
+
+    async def test_a_send_inside_the_retry_pause_keeps_the_last_failures_detail(self) -> None:
+        storage = FakeObjectStorage()
+        storage.external_write(b"not json")
+        store, _, _, _ = make(storage)
+        await store.start(TEAM)
+
+        with pytest.raises(TokenStoreUnavailable) as caught:
+            await store.get(ANA)
+
+        assert storage.reads == 1, "inside the 30 s pause there is no new read"
+        assert caught.value.detail is not None
+        assert caught.value.detail.error_category == "invalid_object"
+
+    async def test_a_storage_failure_carries_the_storages_exception_class(self) -> None:
+        storage = FakeObjectStorage()
+        storage.fail_reads = 1
+        store, _, _, _ = make(storage)
+        await store.start(TEAM)
+
+        with pytest.raises(TokenStoreUnavailable) as caught:
+            await store.get(ANA)
+
+        detail = caught.value.detail
+        assert detail is not None
+        assert (detail.error_category, detail.exception_type) == ("storage_failed", "OSError")
+        assert detail.object_exists is None

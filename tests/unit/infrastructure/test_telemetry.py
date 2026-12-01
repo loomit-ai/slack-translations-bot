@@ -12,7 +12,7 @@ import pytest
 from prometheus_client import generate_latest
 
 from slack_translator.domain.call_context import correlation_scope
-from slack_translator.domain.errors import ModelCallRecord
+from slack_translator.domain.errors import FailureDetail, ModelCallRecord
 from slack_translator.infrastructure.telemetry import LogTelemetry
 
 # LOG-01: the only fields a line may carry.
@@ -1000,3 +1000,160 @@ def test_the_open_drafts_gauge_follows_the_last_report() -> None:
     r.telemetry.drafts_open(count=1)
     assert r.count("translator_drafts_open") == 1
     assert r.lines == []
+
+
+# --- B-01 · LOG_ERROR_DETAIL and the posting-off startup line --------------------------------
+
+DETAIL_FIELDS = {"component", "backend", "object_exists"}
+STORE_DETAIL = FailureDetail(
+    component="token_store",
+    operation="read",
+    error_category="invalid_object",
+    exception_type="JSONDecodeError",
+    backend="file",
+    object_exists=True,
+)
+
+
+def detail_rig(on: bool) -> Rig:
+    lines: list[str] = []
+    telemetry = LogTelemetry(
+        app_env="development",
+        version="0.1.0",
+        sink=lines.append,
+        now=lambda: MOMENT,
+        error_detail=on,
+    )
+    return Rig(telemetry, lines)
+
+
+def send(
+    telemetry: LogTelemetry, outcome: Any, detail: FailureDetail | None = None, **kw: Any
+) -> None:
+    fields: dict[str, Any] = {
+        "edited": False,
+        "verification": "none",
+        "entry": "reply",
+        "channel_id": "C0CHAN",
+        "user_id": "U0ANA",
+        "message_ts": None,
+        "slack_error": None,
+    }
+    fields.update(kw)
+    telemetry.reply_send(outcome=outcome, detail=detail, **fields)
+
+
+class TestErrorDetail:
+    def test_a_store_error_send_line_carries_the_stores_detail_when_on(self) -> None:
+        r = detail_rig(True)
+        send(r.telemetry, "store_error", STORE_DETAIL)
+
+        (line,) = r.events
+        assert line["level"] == "WARNING"
+        assert {k: line[k] for k in ("component", "operation", "error_category")} == {
+            "component": "token_store",
+            "operation": "read",
+            "error_category": "invalid_object",
+        }
+        assert (line["exception_type"], line["backend"], line["object_exists"]) == (
+            "JSONDecodeError",
+            "file",
+            True,
+        )
+
+    def test_nothing_of_the_detail_is_logged_when_off(self) -> None:
+        r = detail_rig(False)
+        send(r.telemetry, "store_error", STORE_DETAIL)
+        r.telemetry.token_store_call(
+            operation="read", outcome="error", error_category="invalid_object", detail=STORE_DETAIL
+        )
+        r.telemetry.slack_call(method="chat.postMessage", outcome="error", slack_error="not_authed")
+        r.telemetry.model_call(record(outcome="timeout", http_status=None))
+
+        for line in r.events:
+            assert not DETAIL_FIELDS & set(line), line
+            assert "exception_type" not in line
+
+    def test_the_token_store_failure_line_carries_the_detail_when_on(self) -> None:
+        r = detail_rig(True)
+        r.telemetry.token_store_call(
+            operation="read", outcome="error", error_category="invalid_object", detail=STORE_DETAIL
+        )
+        (line,) = r.events
+        assert (line["component"], line["backend"], line["object_exists"]) == (
+            "token_store",
+            "file",
+            True,
+        )
+
+    def test_a_slack_failure_names_slack_and_its_error_code_when_on(self) -> None:
+        r = detail_rig(True)
+        r.telemetry.slack_call(
+            method="chat.postMessage", outcome="error", slack_error="channel_not_found"
+        )
+        (line,) = r.events
+        assert (line["component"], line["slack_error"], line["operation"]) == (
+            "slack",
+            "channel_not_found",
+            "chat.postMessage",
+        )
+
+    def test_a_rejected_send_names_slack_and_its_error_code_when_on(self) -> None:
+        r = detail_rig(True)
+        send(r.telemetry, "rejected", slack_error="not_in_channel")
+        (line,) = r.events
+        assert (line["component"], line["slack_error"]) == ("slack", "not_in_channel")
+
+    def test_a_failed_model_call_names_the_translator_when_on(self) -> None:
+        r = detail_rig(True)
+        r.telemetry.model_call(record(outcome="timeout", http_status=None))
+        (line,) = r.events
+        assert (line["component"], line["error_category"]) == ("translator", "timeout")
+
+    def test_a_posting_disabled_send_names_the_settings_when_on(self) -> None:
+        r = detail_rig(True)
+        send(r.telemetry, "posting_disabled")
+        (line,) = r.events
+        assert line["outcome"] == "posting_disabled"
+        assert (line["component"], line["error_category"]) == ("settings", "posting_disabled")
+
+    def test_success_lines_never_carry_detail(self) -> None:
+        r = detail_rig(True)
+        send(r.telemetry, "posted", message_ts="1700000000.000100")
+        r.telemetry.model_call(record())
+        for line in r.events:
+            assert not DETAIL_FIELDS & set(line)
+
+    def test_a_detail_value_outside_the_safe_shapes_is_dropped(self) -> None:
+        r = detail_rig(True)
+        unsafe = FailureDetail(
+            component="token_store",
+            operation="read /Users/someone/tokens.json",
+            error_category="invalid object: {secret}",
+            exception_type="Bad Name!",
+            backend="/Users/someone",
+        )
+        send(r.telemetry, "store_error", unsafe)
+        (line,) = r.events
+        joined = json.dumps(line)
+        assert "/Users" not in joined and "secret" not in joined and "Bad Name" not in joined
+        assert line["component"] == "token_store"
+
+
+class TestPostingOff:
+    def test_the_startup_line_names_settings_only(self) -> None:
+        r = rig()
+        r.telemetry.startup_posting_off(missing=["TOKENS_URI", "SLACK_CLIENT_ID"], part="posting")
+        (line,) = r.events
+        assert line["event"] == "startup.posting_off"
+        assert line["level"] == "WARNING"
+        assert line["outcome"] == "posting"
+        assert line["missing_settings"] == ["TOKENS_URI", "SLACK_CLIENT_ID"]
+
+    def test_anything_that_is_not_a_known_setting_name_is_dropped(self) -> None:
+        r = rig()
+        r.telemetry.startup_posting_off(
+            missing=["TOKENS_URI", "file:///Users/someone", "xoxp-1"], part="posting"
+        )
+        (line,) = r.events
+        assert line["missing_settings"] == ["TOKENS_URI"]

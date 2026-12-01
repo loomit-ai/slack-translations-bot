@@ -41,6 +41,7 @@ from slack_translator.domain.drafts import (
     verification_seen,
 )
 from slack_translator.domain.errors import (
+    FailureDetail,
     ModelError,
     ModelErrorCategory,
     ResponseUrlUnusable,
@@ -96,6 +97,7 @@ SendOutcome = Literal[
     "unavailable",
     "not_owner",
     "store_error",
+    "posting_disabled",
 ]
 
 
@@ -775,13 +777,18 @@ class ReplyToDraft:
             await self._refresh(click, draft, stale=False)
             return
 
+        if self._tokens is None:
+            # B-01: posting as a member is not set up (TOKENS_URI unset). Nothing can ever be
+            # posted, so this is not a store failure; the preview shows no Send and says so.
+            self._send_counted("posting_disabled", draft)
+            message = self._presenter.preview(draft, thread_link=await self._thread_link(draft))
+            await self._show_result(draft, message, click.response_url, card_removed=False)
+            return
         try:
-            if self._tokens is None:
-                raise TokenStoreUnavailable("read")
             token = await self._tokens.get(draft.owner_id)
-        except TokenStoreUnavailable:
+        except TokenStoreUnavailable as error:
             self._trace("token_checked", click.correlation_id, "store_error")
-            self._send_counted("store_error", draft)
+            self._send_counted("store_error", draft, detail=error.detail)
             # The preview, or UI-31 after Send again, stays usable with the notice (UI-29).
             message = self._presenter.preview(
                 draft, thread_link=await self._thread_link(draft), permission_unchecked=True
@@ -1139,6 +1146,7 @@ class ReplyToDraft:
         *,
         message_ts: str | None = None,
         slack_error: str | None = None,
+        detail: FailureDetail | None = None,
     ) -> None:
         self._telemetry.reply_send(
             outcome=outcome,
@@ -1149,6 +1157,7 @@ class ReplyToDraft:
             user_id=draft.owner_id if draft is not None else None,
             message_ts=message_ts,
             slack_error=slack_error,
+            detail=detail,
         )
 
     def _verified(

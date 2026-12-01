@@ -582,6 +582,21 @@ async def test_no_stored_token_offers_authorization_and_keeps_the_draft() -> Non
     assert isinstance(current, Draft) and current.state == "ready"
 
 
+async def test_without_authorization_settings_the_card_says_why_there_is_no_authorize() -> None:
+    """B-01: TOKENS_URI set, the OAuth settings not. The card must not be a silent dead end."""
+    r = rig(tokens=False)
+    r.action._links = None  # type: ignore[assignment]  # SLACK_CLIENT_ID and the rest unset
+    await previewed(r)
+    r.responder.shown.clear()
+
+    await r.action.click(click("send"))
+
+    card = r.responder.shown[0]
+    assert "Authorizing isn’t set up for loomit Translator" in card.text
+    assert [e["action_id"] for e in card.blocks[-1]["elements"]] == ["draft_cancel"]
+    assert r.telemetry.named("reply_send")[0].fields["outcome"] == "auth_required"
+
+
 async def test_after_authorization_the_preview_comes_back_and_nothing_is_posted() -> None:
     r = rig(tokens=False)
     await previewed(r)
@@ -640,13 +655,27 @@ async def test_a_token_store_that_is_down_on_send_again_never_claims_it_was_not_
     assert len(r.poster.posts) == 1
 
 
-async def test_no_token_store_at_all_is_the_same_private_error() -> None:
+async def test_no_token_store_at_all_is_posting_disabled_not_a_store_error() -> None:
+    """B-01: with TOKENS_URI unset nothing can ever be posted; that is not a storage failure."""
     r = rig()
     r.action._tokens = None  # type: ignore[assignment]  # TOKENS_URI unset
     await previewed(r)
     await r.action.click(click("send"))
     assert r.poster.posts == []
-    assert r.telemetry.named("reply_send")[0].fields["outcome"] == "store_error"
+    (send,) = r.telemetry.named("reply_send")
+    assert send.fields["outcome"] == "posting_disabled"
+    assert send.fields["detail"] is None
+    assert [e.fields.get("outcome") for e in r.telemetry.named("trace")].count("store_error") == 0
+
+
+async def test_a_store_error_on_send_logs_the_stores_detail() -> None:
+    r = rig()
+    r.tokens.fail_get = True
+    await previewed(r)
+    await r.action.click(click("send"))
+    (send,) = r.telemetry.named("reply_send")
+    assert send.fields["outcome"] == "store_error"
+    assert send.fields["detail"] == r.tokens.failure_detail
 
 
 async def test_a_rejected_post_returns_to_review_with_the_reason() -> None:

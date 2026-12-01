@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from math import isfinite
 from typing import Any, Final, Literal, get_args
@@ -22,6 +22,7 @@ from slack_translator.domain.call_context import current_correlation_id
 from slack_translator.domain.errors import (
     PROVIDER_ERRORS,
     ErrorCategory,
+    FailureDetail,
     ModelCallRecord,
     ModelErrorCategory,
 )
@@ -50,9 +51,22 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
         "completion_tokens", "outcome", "error_category", "http_status", "slack_method",
         "slack_error", "drop_reason", "recipient_count", "exception_type", "refusal_reason",
         "author_kind", "logger", "channel_count", "step", "provider_error", "token_reason",
-        "edited", "verification",
+        "edited", "verification", "missing_settings", "component", "backend", "object_exists",
     }
 )  # fmt: skip
+
+# B-01 · fields only LOG_ERROR_DETAIL adds, on failure lines only.
+DETAIL_ONLY_FIELDS: Final = frozenset({"component", "backend", "object_exists"})
+_COMPONENTS: Final = frozenset({"token_store", "translator", "slack", "settings"})
+_BACKENDS: Final = frozenset({"file", "s3"})
+# The settings a startup line may name (never their values).
+POSTING_SETTINGS: Final = (
+    "TOKENS_URI",
+    "SLACK_CLIENT_ID",
+    "SLACK_CLIENT_SECRET",
+    "OAUTH_REDIRECT_URL",
+    "OAUTH_STATE_SECRET",
+)
 
 # LOG-03
 THIRD_PARTY_LOGGERS: Final = ("slack_bolt", "slack_sdk", "aiohttp", "httpx", "httpcore")
@@ -109,9 +123,16 @@ _VERIFY_OUTCOMES: Final = frozenset({"shown", "failed", "dropped", "busy"})
 _SEND_OUTCOMES: Final = frozenset(
     {
         "posted", "rejected", "unknown", "auth_required", "stale", "busy", "unavailable",
-        "not_owner", "store_error",
+        "not_owner", "store_error", "posting_disabled",
     }
 )  # fmt: skip
+# B-01 · the part each failed Send outcome points at, with LOG_ERROR_DETAIL on.
+_SEND_FAILURE_COMPONENT: Final[dict[str, str]] = {
+    "rejected": "slack",
+    "unknown": "slack",
+    "store_error": "token_store",
+    "posting_disabled": "settings",
+}
 _VERIFICATIONS: Final = frozenset({"none", "running", "fresh", "failed", "stale"})
 _AUTHOR_KINDS: Final = frozenset({"x3m_member", "outside", "unverified"})
 _ERROR_CATEGORY_OF_REFUSAL: Final[dict[str, ErrorCategory]] = {
@@ -179,9 +200,11 @@ class LogTelemetry:
         registry: CollectorRegistry | None = None,
         sink: LogSink | None = None,
         now: Callable[[], datetime] = _utc_now,
+        error_detail: bool = False,
     ) -> None:
         self.registry = registry if registry is not None else CollectorRegistry()
         self._app_env = app_env
+        self._error_detail = error_detail  # B-01 · LOG_ERROR_DETAIL
         self._version = version
         self._threshold = _LEVELS[log_level]
         self._sink = sink if sink is not None else _stdout
@@ -327,6 +350,17 @@ class LogTelemetry:
 
     def startup_serving(self, *, channel_count: int) -> None:
         self._emit("startup.serving", "INFO", channel_count=max(channel_count, 0))
+
+    def startup_posting_off(
+        self, *, missing: Sequence[str], part: Literal["posting", "authorization"]
+    ) -> None:
+        """B-01: one line at startup when posting as a member, or authorizing it, is off."""
+        self._emit(
+            "startup.posting_off",
+            "WARNING",
+            outcome=part if part in ("posting", "authorization") else None,
+            missing_settings=[name for name in missing if name in POSTING_SETTINGS] or None,
+        )
 
     def channel_changed(
         self, *, change: Literal["joined", "left"], channel_id: str, user_id: str | None
@@ -486,6 +520,7 @@ class LogTelemetry:
             correlation_id=_identifier(correlation_id or current_correlation_id()),
             prompt_version=record.prompt_version,
             provider_error=provider_error,
+            **self._detail_fields(component="translator") if failed else {},
         )
 
     def translate_completed(
@@ -530,6 +565,7 @@ class LogTelemetry:
             else None,
             outcome=outcome,
             correlation_id=_identifier(correlation_id),
+            **self._detail_fields(component="slack", operation=_identifier(method)),
         )
 
     def trace(
@@ -606,15 +642,17 @@ class LogTelemetry:
         operation: Literal["read", "write"],
         outcome: Literal["ok", "conflict", "error"],
         error_category: str | None = None,
+        detail: FailureDetail | None = None,
     ) -> None:
         self._token_store.labels(operation, outcome).inc()
         if outcome == "error":
-            self._emit(
-                "token_store.failed",
-                "WARNING",
-                operation=operation,
-                error_category=_identifier(error_category),
-            )
+            fields: dict[str, Any] = {
+                "operation": operation,
+                "error_category": _identifier(error_category),
+            }
+            extra = self._detail_of(detail, component="token_store", error_category=error_category)
+            fields.update({key: value for key, value in extra.items() if value is not None})
+            self._emit("token_store.failed", "WARNING", **fields)
 
     def tokens_stored(self, *, count: int) -> None:
         self._tokens_stored.set(max(count, 0))
@@ -719,6 +757,7 @@ class LogTelemetry:
             "unavailable",
             "not_owner",
             "store_error",
+            "posting_disabled",
         ],
         edited: bool,
         verification: Literal["none", "running", "fresh", "failed", "stale"],
@@ -727,14 +766,19 @@ class LogTelemetry:
         user_id: str | None,
         message_ts: str | None,
         slack_error: str | None,
+        detail: FailureDetail | None = None,
     ) -> None:
         outcome_ = outcome if outcome in _SEND_OUTCOMES else "unknown"
+        component = _SEND_FAILURE_COMPONENT.get(outcome_)
+        extra: dict[str, Any] = {}
+        if component is not None:
+            extra = self._detail_of(detail, component=component, error_category=outcome_)
         entry_ = entry if entry in _REPLY_ENTRIES else "reply"
         verification_ = verification if verification in _VERIFICATIONS else "none"
         self._replies.labels(entry_, outcome_, str(bool(edited)).lower(), verification_).inc()
         self._emit(
             "reply.send",
-            "INFO",
+            "WARNING" if outcome_ == "store_error" else "INFO",
             outcome=outcome_,
             edited=bool(edited),
             verification=verification_,
@@ -747,6 +791,7 @@ class LogTelemetry:
                 if slack_error is not None and _SLACK_ERROR.fullmatch(slack_error)
                 else None
             ),
+            **extra,
         )
 
     def emit_third_party(self, level: str, logger: str | None, exception_type: str | None) -> None:
@@ -761,6 +806,34 @@ class LogTelemetry:
                 else None
             ),
         )
+
+    def _detail_fields(self, **fields: Any) -> dict[str, Any]:
+        """B-01: `fields` when LOG_ERROR_DETAIL is on, else nothing."""
+        return fields if self._error_detail else {}
+
+    def _detail_of(
+        self, detail: FailureDetail | None, *, component: str, error_category: str | None = None
+    ) -> dict[str, Any]:
+        """B-01: the safe parts of `detail`, each checked against a fixed shape, when
+        LOG_ERROR_DETAIL is on. Without a detail, the component and the category alone."""
+        if not self._error_detail:
+            return {}
+        if detail is None:
+            return {
+                "component": component,
+                "error_category": _identifier(error_category),
+            }
+        exception = detail.exception_type
+        return {
+            "component": detail.component if detail.component in _COMPONENTS else component,
+            "operation": detail.operation if _IDENTIFIER.fullmatch(detail.operation) else None,
+            "error_category": _identifier(detail.error_category),
+            "exception_type": exception
+            if exception is not None and _EXCEPTION_NAME.fullmatch(exception)
+            else None,
+            "backend": detail.backend if detail.backend in _BACKENDS else None,
+            "object_exists": detail.object_exists,
+        }
 
     def _emit(self, event: str, level: str, **fields: Any) -> None:
         if _LEVELS[level] < self._threshold:

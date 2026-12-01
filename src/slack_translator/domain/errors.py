@@ -113,15 +113,38 @@ class ModelCallRecord:
     purpose: Purpose = "read"  # what the call was for (CR-13); detection counts as reading
 
 
+Component = Literal["token_store", "translator", "slack", "settings"]
+
+
+@dataclass(frozen=True, slots=True)
+class FailureDetail:
+    """B-01 · safe detail about a failure, logged only when LOG_ERROR_DETAIL is on.
+
+    Every field is an enumeration, a fixed category, a class name or a flag: never message text,
+    a token, a secret, an email or a path.
+    """
+
+    component: Component
+    operation: str
+    error_category: str
+    exception_type: str | None = None
+    backend: str | None = None  # `file` or `s3`
+    object_exists: bool | None = None
+
+
 class TokenStoreUnavailable(Exception):
     """The tokens object could not be read or written (ERR-14).
 
     The message is a fixed sentence: it never carries a token, a user ID or a storage answer.
+    `detail` says which part failed and how, for LOG_ERROR_DETAIL.
     """
 
-    def __init__(self, operation: Literal["read", "write"]) -> None:
+    def __init__(
+        self, operation: Literal["read", "write"], detail: FailureDetail | None = None
+    ) -> None:
         super().__init__("the token store is unavailable")
         self.operation = operation
+        self.detail = detail
 
 
 class ResponseUrlUnusable(Exception):
