@@ -1,6 +1,6 @@
 [project]
 name = "slack-translator"
-version = "0.1.0"
+version = "0.4.0"
 description = "Private translation for X3M staff in Slack"
 readme = "README.md"
 requires-python = ">=3.12"
