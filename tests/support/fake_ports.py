@@ -7,7 +7,9 @@ from typing import Any
 
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.errors import FailureDetail, ModelCallRecord, TokenStoreUnavailable
-from slack_translator.domain.languages import LanguageCandidate, LanguageCode
+from slack_translator.domain.language_settings import ChangeRequest, LanguageList
+from slack_translator.domain.languages import ConfiguredLanguage, LanguageCandidate, LanguageCode
+from slack_translator.domain.ports import ChangeOutcome
 from slack_translator.domain.tokens import UserToken
 
 
@@ -159,6 +161,24 @@ class RecordingTelemetry:
     def internal_error(self, **fields: Any) -> None:
         self._record("internal_error", **fields)
 
+    def startup_settings_off(self) -> None:
+        self._record("startup_settings_off")
+
+    def settings_read(self, **fields: Any) -> None:
+        self._record("settings_read", **fields)
+
+    def settings_loaded(self, **fields: Any) -> None:
+        self._record("settings_loaded", **fields)
+
+    def settings_invalid(self, **fields: Any) -> None:
+        self._record("settings_invalid", **fields)
+
+    def settings_unavailable(self, **fields: Any) -> None:
+        self._record("settings_unavailable", **fields)
+
+    def settings_changed(self, **fields: Any) -> None:
+        self._record("settings_changed", **fields)
+
     def token_store_call(self, **fields: Any) -> None:
         self._record("token_store_call", **fields)
 
@@ -297,3 +317,23 @@ class FakeUserTokenStore:
         if self.fail_delete:
             raise TokenStoreUnavailable("write")
         self.tokens.clear()
+
+
+class FakeLanguageSettings:
+    """IF-11 for action tests: the list in memory, swappable mid-request; changes are recorded."""
+
+    def __init__(self, languages: tuple[ConfiguredLanguage, ...]) -> None:
+        self.languages = languages
+        self.reads = 0
+        self.editable = True
+        self.changes: list[tuple[ChangeRequest, str]] = []
+
+    def current(self) -> LanguageList:
+        self.reads += 1
+        return LanguageList(languages=self.languages, updated_by=None, updated_at=None, history=())
+
+    async def change(
+        self, request: ChangeRequest, *, by: str, correlation_id: str | None = None
+    ) -> ChangeOutcome:
+        self.changes.append((request, by))
+        return "saved"

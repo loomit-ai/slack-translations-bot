@@ -39,6 +39,7 @@ from slack_translator.domain.drafts import (
     reply_targets,
     safe_translation,
     verification_seen,
+    with_draft_target,
 )
 from slack_translator.domain.errors import (
     FailureDetail,
@@ -53,6 +54,7 @@ from slack_translator.domain.messages import PrivateMessage, ResponseUrl
 from slack_translator.domain.ports import (
     Clock,
     LanguageClassifier,
+    LanguageSettings,
     MemberDirectory,
     PrivateResponder,
     RefusalReason,
@@ -117,12 +119,16 @@ class AuthorizationLinkMaker(Protocol):
 @dataclass(frozen=True, slots=True)
 class ReplyPolicy:
     allowlist: tuple[str, ...]
-    languages: tuple[ConfiguredLanguage, ...]
+    # CR-17: each request reads `languages()` once and keeps that snapshot.
+    settings: LanguageSettings
     read_language: LanguageCode
     member_email_domains: frozenset[str]
     translator_timeout: float
     min_confidence: float
     classifier_timeout: float
+
+    def languages(self) -> tuple[ConfiguredLanguage, ...]:
+        return self.settings.current().languages
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,7 +269,7 @@ class ReplyToDraft:
             source_ts=value.ts,
             preview_in_thread=in_thread,
         )
-        targets = reply_targets(self._policy.languages, value.script)
+        targets = reply_targets(self._policy.languages(), value.script)
         if not targets:
             await self._notify(
                 value.channel,
@@ -302,6 +308,7 @@ class ReplyToDraft:
                 exception_type="InvalidDialogMetadata", correlation_id=submission.correlation_id
             )
             return Ignored()
+        kept_target: str | None = None
         if isinstance(metadata, NewReplyMetadata):
             channel = metadata.channel
         else:
@@ -311,15 +318,20 @@ class ReplyToDraft:
                 return Ignored()
             current = self._store.get(metadata.draft_id)
             channel = current.channel if isinstance(current, Draft) else None
+            kept_target = current.target if isinstance(current, Draft) else None
         if not await self._admitted_in_time(
             submission.user_id, submission.team_id, channel, submission.correlation_id
         ):
             return Ignored()
 
         problem = input_problem(submission.source_text)
-        allowed = {t.tag for t in reply_targets(self._policy.languages, "Hans")} | {
-            t.tag for t in reply_targets(self._policy.languages, "Hant")
+        languages = self._policy.languages()
+        allowed = {t.tag for t in reply_targets(languages, "Hans")} | {
+            t.tag for t in reply_targets(languages, "Hant")
         }
+        if kept_target is not None:
+            # An open draft keeps its language after a removal (CR-17).
+            allowed.add(kept_target)
         target_missing = submission.target not in allowed
         if problem is not None or target_missing:
             errors = self._presenter.input_errors(source=problem, target_missing=target_missing)
@@ -459,9 +471,10 @@ class ReplyToDraft:
                 self._presenter.notice("not_allowed"),
             )
             return
-        parsed = parse_command(invocation.text, self._policy.languages)
+        languages = self._policy.languages()
+        parsed = parse_command(invocation.text, languages)
         if isinstance(parsed, str):
-            targets = reply_targets(self._policy.languages, None)
+            targets = reply_targets(languages, None)
             await self._notify(
                 invocation.channel,
                 invocation.user_id,
@@ -539,11 +552,12 @@ class ReplyToDraft:
     async def _detect_language(self, text: str) -> LanguageCode | None:
         """FLOW-04 step 3: the member's language, when the local classifier is sure of a
         configured one. It is the hint for the reply and the target of a verification."""
-        configured = {lang.code for lang in self._policy.languages}
+        languages = self._policy.languages()
+        configured = {lang.code for lang in languages}
         try:
             async with asyncio.timeout(self._policy.classifier_timeout):
                 detection: Detection = await self._classifier.detect(
-                    clean_for_detection(text), candidates_of(self._policy.languages)
+                    clean_for_detection(text), candidates_of(languages)
                 )
         except Exception:
             return None
@@ -688,7 +702,9 @@ class ReplyToDraft:
         if draft.state in ("preparing", "sending") or draft.version != click.button.version:
             await self._refresh(click, draft, stale=draft.version != click.button.version)
             return
-        targets = reply_targets(self._policy.languages, _script_of(draft.target))
+        targets = with_draft_target(
+            reply_targets(self._policy.languages(), _script_of(draft.target)), draft.target
+        )
         view = self._presenter.composer(
             Composer(
                 metadata=EditMetadata(draft.draft_id, draft.version),

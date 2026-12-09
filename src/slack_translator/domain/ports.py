@@ -10,7 +10,14 @@ from typing import Literal, Protocol
 
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.errors import FailureDetail, ModelCallRecord
-from slack_translator.domain.languages import LanguageCandidate, LanguageCode
+from slack_translator.domain.language_settings import (
+    ChangeRequest,
+    LanguageList,
+    ListProblem,
+    RefusalCode,
+    RequestAction,
+)
+from slack_translator.domain.languages import LanguageCandidate, LanguageCode, Role
 from slack_translator.domain.messages import (
     MessageRef,
     OfferRequest,
@@ -60,6 +67,13 @@ OfferOutcome = Literal["sent", "failed", "expired"]
 # Who wrote the message an offer is about, for the 0.2 review of decision 1.
 AuthorKind = Literal["x3m_member", "outside", "unverified"]
 SlackCallOutcome = Literal["ok", "rate_limited", "error", "timeout"]
+# IF-11 · how a settings change ended. The refusal codes are `apply_change`'s.
+ChangeOutcome = (
+    Literal["saved", "unchanged", "conflict", "unavailable", "not_editable"] | RefusalCode
+)
+SettingsSource = Literal["startup", "refresh", "conflict", "change"]
+SettingsReadOutcome = Literal["loaded", "unchanged", "seeded", "invalid", "error"]
+SettingsInvalidReason = ListProblem | Literal["json", "shape", "too_large"]
 
 
 class LanguageClassifier(Protocol):
@@ -361,6 +375,43 @@ class Telemetry(Protocol):
         LOG_ERROR_DETAIL on (B-01 M1)."""
         ...
 
+    def startup_settings_off(self) -> None:
+        """`startup.settings_off`: no SETTINGS_URI, so the seed serves the whole run (21.5)."""
+        ...
+
+    def settings_read(self, *, source: SettingsSource, outcome: SettingsReadOutcome) -> None:
+        """MET-18: one read of the settings object, by what it found."""
+        ...
+
+    def settings_loaded(
+        self, *, source: SettingsSource, seeded: bool, languages: Sequence[Role]
+    ) -> None:
+        """`settings.loaded` and the MET-19 gauge: memory now holds a list with these roles."""
+        ...
+
+    def settings_invalid(self, *, source: SettingsSource, reason: SettingsInvalidReason) -> None:
+        """`settings.invalid`, once per stored version. `reason` only with LOG_ERROR_DETAIL on."""
+        ...
+
+    def settings_unavailable(
+        self, *, source: SettingsSource, detail: FailureDetail | None = None
+    ) -> None:
+        """`settings.unavailable`, once when an outage starts."""
+        ...
+
+    def settings_changed(
+        self,
+        *,
+        correlation_id: str | None,
+        action: RequestAction,
+        language: str,
+        role: Role | None,
+        outcome: ChangeOutcome | Literal["not_admin"],
+        attempts: int,
+    ) -> None:
+        """`settings.changed` and MET-17: exactly one per change call (21.7). Never a user ID."""
+        ...
+
     def reply_previewed(
         self,
         *,
@@ -414,6 +465,24 @@ class Telemetry(Protocol):
         someone's name must be attributable (20.12). `detail` is logged only with
         LOG_ERROR_DETAIL on."""
         ...
+
+
+class LanguageSettings(Protocol):
+    """IF-11 · The configured languages (ADR-015). Every request reads `current()` once, at its
+    start, and keeps that snapshot to the end (CR-17)."""
+
+    def current(self) -> LanguageList:
+        """Memory only. Never waits, never raises."""
+        ...
+
+    @property
+    def editable(self) -> bool:
+        """False when there is no SETTINGS_URI, or while the stored object is invalid."""
+        ...
+
+    async def change(
+        self, request: ChangeRequest, *, by: str, correlation_id: str | None = None
+    ) -> ChangeOutcome: ...
 
 
 class UserTokenStore(Protocol):

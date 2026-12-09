@@ -2,8 +2,9 @@
 """ADR-002, ADR-003 · `create_app(settings)` builds everything; nothing happens at import time.
 
 Start order (REQ-11): settings, models, `auth.test`, a membership check of each allowlisted
-channel, then connect. `/readyz` turns ready only after all of it. On SIGTERM the bot stops
-receiving, gives in-flight work 10 seconds, and exits 0.
+channel, the tokens and language settings objects (21.6), then connect. `/readyz` turns ready
+only after all of it. On SIGTERM the bot stops receiving, gives in-flight work 10 seconds, and
+exits 0.
 """
 
 import asyncio
@@ -44,6 +45,7 @@ from slack_translator.domain.boundary import channel_is_allowed
 from slack_translator.domain.ports import (
     Clock,
     LanguageClassifier,
+    LanguageSettings,
     OfferSender,
     ServedChannels,
     Telemetry,
@@ -78,6 +80,7 @@ class Overrides:
     log_guard: Callable[[], None] | None = None
     slack_api_base_url: str = SLACK_API
     tokens: UserTokenStore | None = None
+    language_settings: LanguageSettings | None = None
 
 
 class MissingScope(RuntimeError):
@@ -92,6 +95,15 @@ class _Preloadable(Protocol):
 @runtime_checkable
 class _Startable(Protocol):
     async def start(self, team_id: str) -> None: ...
+
+
+@runtime_checkable
+class _Refreshing(Protocol):
+    """Language settings kept in storage (21.6): read before connecting, then refreshed."""
+
+    async def start(self) -> None: ...
+
+    async def refresh_forever(self) -> None: ...
 
 
 @runtime_checkable
@@ -143,8 +155,10 @@ class Application:
         extra_routes: Sequence[web.RouteDef] = (),
         reply: ReplyToDraft | None = None,
         drafts: MemoryDraftStore | None = None,
+        language_settings: LanguageSettings | None = None,
     ) -> None:
         self.settings = settings
+        self.language_settings = language_settings
         self.reply = reply
         self.drafts = drafts
         self.tokens = tokens
@@ -181,6 +195,9 @@ class Application:
         await self._learn_served_channels()
         if isinstance(self.tokens, _Startable):
             await self.tokens.start(self._home.team_id)
+        if isinstance(self.language_settings, _Refreshing):
+            # Never fails startup: on any problem the seed serves and the refresh keeps trying.
+            await self.language_settings.start()
 
     @staticmethod
     def _require_email_scope(auth: object) -> None:
@@ -233,6 +250,11 @@ class Application:
         self.readiness.transport_connected = handler.client.is_connected
         self.mark_ready()
         sweeper = asyncio.ensure_future(self._sweep_drafts())
+        refresher = (
+            asyncio.ensure_future(self.language_settings.refresh_forever())
+            if isinstance(self.language_settings, _Refreshing)
+            else None
+        )
 
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -242,6 +264,8 @@ class Application:
 
         self.readiness.ready = False
         sweeper.cancel()
+        if refresher is not None:
+            refresher.cancel()
         await handler.close_async()
         await self.registry.drain(within=SHUTDOWN_GRACE)
         await runner.cleanup()
@@ -285,6 +309,12 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         else adapters.build_translators(settings, telemetry, clock)
     )
     tokens = overrides.tokens or adapters.build_token_store(settings, telemetry, clock)
+    language_settings = overrides.language_settings or adapters.build_language_settings(
+        settings, telemetry, clock
+    )
+    if settings.settings_uri is None and overrides.language_settings is None:
+        # 21.5: one line when the seed serves the whole run. The key's name only.
+        telemetry.startup_settings_off()
 
     client = AsyncWebClient(
         token=settings.slack_bot_token.get_secret_value(),
@@ -296,7 +326,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     home = HomeWorkspace()
     policy = TranslationPolicy(
         allowlist=settings.channel_allowlist,
-        languages=settings.language_seed,
+        settings=language_settings,
         read_language=settings.read_language,
         min_confidence=settings.classifier_min_confidence,
         classifier_timeout=settings.classifier_timeout,
@@ -337,7 +367,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
 
     classify_message = ClassifyMessage(
         policy=IntakePolicy(
-            languages=settings.language_seed,
+            settings=language_settings,
             min_confidence=settings.classifier_min_confidence,
             classifier_timeout=settings.classifier_timeout,
         ),
@@ -414,7 +444,7 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
     reply_to_draft = ReplyToDraft(
         policy=ReplyPolicy(
             allowlist=settings.channel_allowlist,
-            languages=settings.language_seed,
+            settings=language_settings,
             read_language=settings.read_language,
             member_email_domains=settings.member_email_domains,
             translator_timeout=settings.translator_timeout,
@@ -482,4 +512,5 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         oauth_paths,
         reply_to_draft,
         drafts,
+        language_settings,
     )

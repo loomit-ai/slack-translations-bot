@@ -15,11 +15,14 @@ replaced in place, the raw payload fields and whether the menu entry is offered.
 import asyncio
 import json
 import secrets
+import stat
 import sys
+import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from prometheus_client import generate_latest
@@ -379,6 +382,7 @@ async def scene(
     *,
     timeout: int = 10,  # noqa: ASYNC109 - the translator's TRANSLATOR_TIMEOUT, in seconds
     level: str = "INFO",
+    env: Mapping[str, str] | None = None,
 ) -> AsyncIterator[Scene]:
     key = f"KEY-{secrets.token_hex(8)}"
     lines: list[str] = []
@@ -405,6 +409,7 @@ async def scene(
                     "SLACK_APP_TOKEN": "xapp-drill-app",
                     "APP_ENV": "development",
                     "CLASSIFIER_TIMEOUT": "10",
+                    **(env or {}),
                 }
             )
             classifier = LinguaClassifier(telemetry=telemetry, clock=SystemClock(), timeout=10.0)
@@ -894,6 +899,114 @@ async def drill_r(factory: TranslatorFactory) -> list[Row]:
     return rows
 
 
+def _settings_file(languages: Sequence[tuple[str, str]]) -> bytes:
+    return json.dumps(
+        {
+            "schemaVersion": 1,
+            "languages": [{"code": c, "name": c, "role": r} for c, r in languages],
+            "updatedBy": None,
+            "updatedAt": None,
+            "history": [],
+        }
+    ).encode()
+
+
+async def drill_s(factory: TranslatorFactory) -> list[Row]:
+    """S · Language settings at startup and on refresh (21.5, 21.6)."""
+    rows: list[Row] = []
+    async with scene(factory) as s:
+        w = s.mark()
+        row = Row("S1", "no SETTINGS_URI: one settings_off line, the seed serves")
+        off = [json.loads(line) for line in s.lines if '"startup.settings_off"' in line]
+        row.expect(
+            "one startup.settings_off naming the key only",
+            [e.get("missing_settings") for e in off] == [["SETTINGS_URI"]],
+            off,
+        )
+        w = await s.shortcut(KOREAN)
+        row.expect(
+            "Korean from the seed is named",
+            w.texts()[-1:] == [f"English translation from Korean\n{FAKE_PREFIX}{KOREAN}"],
+            w.texts(),
+        )
+        row.counts, row.correlation_id, row.evidence = w.counts(), w.correlation_id, w.summary()
+        rows.append(row)
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "settings.json"
+        async with scene(factory, env={"SETTINGS_URI": f"file://{path}"}) as s:
+            row = Row("S2", "absent settings file: seeded owner-only before Slack connects")
+            loaded = [json.loads(line) for line in s.lines if '"settings.loaded"' in line]
+            row.expect("the file exists", path.exists())
+            row.expect(
+                "owner-only",
+                path.exists() and stat.S_IMODE(path.stat().st_mode) == 0o600,
+            )
+            document = json.loads(path.read_bytes()) if path.exists() else {}
+            row.expect(
+                "one seed entry, nobody named",
+                [h.get("action") for h in document.get("history", [])] == ["seed"]
+                and document.get("updatedBy") is None,
+                document.get("history"),
+            )
+            row.expect(
+                "settings.loaded at startup, seeded",
+                [(e.get("source"), e.get("seeded")) for e in loaded] == [("startup", True)],
+                loaded,
+            )
+            rows.append(row)
+
+            settings = s.app.language_settings
+            assert settings is not None and hasattr(settings, "refresh")
+            w = await s.shortcut(FRENCH)
+            row = Row("S3", "hand edit adds French: the next refresh serves it to the next request")
+            row.expect(
+                "before: French is not a configured language",
+                w.texts()[-1:] == [f"English translation\n{FAKE_PREFIX}{FRENCH}"],
+                w.texts(),
+            )
+            path.write_bytes(_settings_file([("en", "team"), ("ko", "customer"),
+                                             ("fr", "customer")]))  # fmt: skip
+            w = s.mark()
+            await settings.refresh()  # type: ignore[attr-defined]
+            refreshed = w.named("settings.loaded")
+            row.expect(
+                "settings.loaded from the refresh",
+                [(e.get("source"), e.get("language_count")) for e in refreshed] == [("refresh", 3)],
+                refreshed,
+            )
+            w = await s.shortcut(FRENCH)
+            row.expect(
+                "after: French is named",
+                w.texts()[-1:] == [f"English translation from French\n{FAKE_PREFIX}{FRENCH}"],
+                w.texts(),
+            )
+            row.counts, row.correlation_id, row.evidence = w.counts(), w.correlation_id, w.summary()
+            rows.append(row)
+
+            row = Row(
+                "S4", "broken hand edit: last list keeps serving, logged once, never clobbered"
+            )
+            broken = b'{"schemaVersion": 1, "languages": [{"code": "xx"'
+            path.write_bytes(broken)
+            w = s.mark()
+            await settings.refresh()  # type: ignore[attr-defined]
+            await settings.refresh()  # type: ignore[attr-defined]
+            invalid = w.named("settings.invalid")
+            row.expect("settings.invalid once for one version", len(invalid) == 1, invalid)
+            row.expect("changes are paused", settings.editable is False)
+            w = await s.shortcut(FRENCH)
+            row.expect(
+                "French is still named",
+                w.texts()[-1:] == [f"English translation from French\n{FAKE_PREFIX}{FRENCH}"],
+                w.texts(),
+            )
+            row.expect("the file is untouched", path.read_bytes() == broken)
+            row.counts, row.correlation_id, row.evidence = w.counts(), w.correlation_id, w.summary()
+            rows.append(row)
+    return rows
+
+
 GROUPS: dict[str, Callable[[TranslatorFactory], Awaitable[list[Row]]]] = {
     "D1": drill_d1,
     "D2": drill_d2,
@@ -901,6 +1014,7 @@ GROUPS: dict[str, Callable[[TranslatorFactory], Awaitable[list[Row]]]] = {
     "D4": drill_d4,
     "D5": drill_d5,
     "R": drill_r,
+    "S": drill_s,
 }
 
 

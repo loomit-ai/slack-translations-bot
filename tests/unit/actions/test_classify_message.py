@@ -6,7 +6,7 @@ from dataclasses import fields, replace
 from typing import Any
 
 import pytest
-from tests.support.fake_ports import FakeClock, RecordingTelemetry
+from tests.support.fake_ports import FakeClock, FakeLanguageSettings, RecordingTelemetry
 
 from slack_translator.actions.classify_message import ClassifyMessage, IntakePolicy
 from slack_translator.domain.detection import Detection
@@ -83,9 +83,12 @@ class Rig:
         self.telemetry = RecordingTelemetry()
         self.offers = RecordingOffers()
         self.clock = FakeClock()
+        self.settings = FakeLanguageSettings(LANGUAGES)
         self.intake = ClassifyMessage(
             policy=IntakePolicy(
-                languages=LANGUAGES, min_confidence=0.7, classifier_timeout=timeout
+                settings=self.settings,
+                min_confidence=0.7,
+                classifier_timeout=timeout,
             ),
             classifier=self.classifier,
             telemetry=self.telemetry,
@@ -373,3 +376,31 @@ async def test_there_is_no_author_check_and_the_author_goes_on_to_the_offer_step
 
     [request] = rig.offers.requests
     assert request.author_id == author
+
+
+async def test_cr17_one_message_uses_one_snapshot_of_the_languages() -> None:
+    """A change while the classifier works must not give a mixed answer: the list read at the
+    start decides the candidates, the counts and the offer."""
+    rig = Rig(result=Detection(code("ko"), 0.95))
+    rig.classifier.hold = asyncio.Event()
+
+    running = asyncio.create_task(rig.run(message()))
+    await asyncio.sleep(0)
+    rig.settings.languages = parse_language_seed("en:team,es:team")
+    rig.classifier.hold.set()
+    await running
+
+    assert rig.settings.reads == 1
+    assert [r.language for r in rig.offers.requests] == ["ko"]
+    assert rig.classified()[0]["result"] == "customer"
+
+
+async def test_cr17_the_next_message_sees_a_changed_list() -> None:
+    rig = Rig(result=Detection(code("ko"), 0.95))
+    rig.settings.languages = parse_language_seed("en:team,es:team,vi:customer")
+
+    await rig.run(message())
+
+    assert rig.offers.requests == []
+    assert rig.classified()[0]["result"] == "other"
+    assert {c.code for c in rig.classifier.candidates[0]} == {"en", "es", "vi"}

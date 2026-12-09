@@ -15,6 +15,7 @@ from slack_translator.actions.translate_message import HomeWorkspace, Translatio
 from slack_translator.domain.action_values import ActionValue, encode
 from slack_translator.domain.boundary import membership
 from slack_translator.domain.errors import SlackDeliveryError
+from slack_translator.domain.languages import SUPPORTED_LANGUAGES
 from slack_translator.domain.messages import Offer, OfferRequest, PrivateMessage
 from slack_translator.domain.ports import (
     AuthorKind,
@@ -177,10 +178,10 @@ class SendOffers:
                 return "sent"
 
     def _offer_message(self, request: OfferRequest) -> PrivateMessage | None:
-        source = next(
-            (lang for lang in self._policy.languages if lang.code == request.language), None
-        )
-        if source is None:
+        # Intake chose the language from its own snapshot; the name comes from the catalog, so a
+        # removal in between cannot drop the offer (CR-17).
+        source_name = SUPPORTED_LANGUAGES.get(request.language)
+        if source_name is None:
             self._telemetry.internal_error(
                 exception_type="UnknownLanguage", correlation_id=request.correlation_id
             )
@@ -194,7 +195,7 @@ class SendOffers:
         )
         return self._presenter.present(
             Offer(
-                source_language=source.name,
+                source_language=source_name,
                 reading_language=self._policy.read_language_name,
                 action_value=encode(value),
             )

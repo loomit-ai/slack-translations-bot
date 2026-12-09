@@ -27,6 +27,7 @@ from slack_translator.domain.ports import (
     Clock,
     DropReason,
     LanguageClassifier,
+    LanguageSettings,
     OfferSender,
     Telemetry,
 )
@@ -34,9 +35,13 @@ from slack_translator.domain.ports import (
 
 @dataclass(frozen=True, slots=True)
 class IntakePolicy:
-    languages: tuple[ConfiguredLanguage, ...]
+    # CR-17: each message reads `languages()` once and keeps that snapshot.
+    settings: LanguageSettings
     min_confidence: float
     classifier_timeout: float
+
+    def languages(self) -> tuple[ConfiguredLanguage, ...]:
+        return self.settings.current().languages
 
 
 class SeenEvents(Protocol):
@@ -94,8 +99,8 @@ class ClassifyMessage:
             "accepted", correlation_id=correlation_id, input_chars=len(screened.cleaned_text)
         )
 
-        languages = self._policy.languages
-        detection = await self._detect(screened.cleaned_text)
+        languages = self._policy.languages()
+        detection = await self._detect(screened.cleaned_text, languages)
         self._telemetry.classify_completed(
             language=known_language(detection, languages),
             result=classify_result(detection, languages, self._policy.min_confidence),
@@ -130,10 +135,12 @@ class ClassifyMessage:
             )
         )
 
-    async def _detect(self, cleaned: str) -> Detection | None:
+    async def _detect(
+        self, cleaned: str, languages: tuple[ConfiguredLanguage, ...]
+    ) -> Detection | None:
         try:
             async with asyncio.timeout(self._policy.classifier_timeout):
-                return await self._classifier.detect(cleaned, candidates_of(self._policy.languages))
+                return await self._classifier.detect(cleaned, candidates_of(languages))
         except (ModelError, TimeoutError):
             return None
 

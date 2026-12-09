@@ -1,4 +1,4 @@
-"""CFG-01 to CFG-16 · Runtime configuration, read once at startup.
+"""CFG-01 to CFG-30 · Runtime configuration, read once at startup.
 
 `Settings` reads nothing by itself: `from_environ` takes the mapping, so tests pass an explicit
 dictionary (TS-08) and the process environment is read in one place only (`delivery/main.py`).
@@ -6,10 +6,11 @@ Empty values count as unset. Validation errors name keys and never echo values (
 """
 
 import json
+import posixpath
 import re
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Self, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import (
     Field,
@@ -31,6 +32,8 @@ from slack_translator.domain.languages import (
 DEFAULT_LANGUAGE_SEED = "en:team,es:team,ru:customer,ko:customer,vi:customer,zh:customer"
 
 _CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{8,}$")
+_USER_ID = re.compile(r"^[UW][A-Z0-9]{8,}$")
+MAX_APP_ADMINS = 50
 _COMMAND = re.compile(r"/[a-z0-9_-]{1,31}")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
 _PLAIN_DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
@@ -101,6 +104,13 @@ class Settings(BaseSettings):
     # CFG-25: the installed environment's command. The apps share one workspace, so development
     # and staging each need their own name (/translate-dev, /translate-staging); see the manifests.
     slash_command: str = "/translate"
+    # CFG-28: where the language settings live (ADR-015). Unset: the seed serves the whole run and
+    # nothing can be changed from Slack. Same forms and rules as TOKENS_URI, never the same object.
+    settings_uri: str | None = None
+    # CFG-29: people who may change languages besides workspace owners and admins (REQ-18)
+    app_admins: Annotated[frozenset[str], NoDecode] = frozenset()
+    # CFG-30: seconds between reads of the settings object
+    config_cache_ttl: Annotated[int, Field(ge=10, le=3600)] = 60
 
     @classmethod
     def settings_customise_sources(
@@ -198,9 +208,9 @@ class Settings(BaseSettings):
             raise ValueError("must list plain domains such as x3mads.com, without @")
         return frozenset(domains)
 
-    @field_validator("tokens_uri")
+    @field_validator("tokens_uri", "settings_uri")
     @classmethod
-    def _tokens_uri_is_s3_or_a_development_file(
+    def _uri_is_s3_or_a_development_file(
         cls, value: str | None, info: ValidationInfo
     ) -> str | None:
         if value is None:
@@ -223,6 +233,28 @@ class Settings(BaseSettings):
                 raise ValueError("must look like file:///absolute/path")
             return value
         raise ValueError("must be s3://bucket/key or file:///absolute/path")
+
+    @field_validator("app_admins", mode="before")
+    @classmethod
+    def _parse_app_admins(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        ids = list(dict.fromkeys(part.strip() for part in value.split(",")))
+        if any(not _USER_ID.match(user) for user in ids):
+            raise ValueError("must list Slack user IDs such as U0123ABCDE, separated by commas")
+        if len(ids) > MAX_APP_ADMINS:
+            raise ValueError(f"must list at most {MAX_APP_ADMINS} people")
+        return frozenset(ids)
+
+    @model_validator(mode="after")
+    def _settings_and_tokens_are_two_objects(self) -> Self:
+        if (
+            self.settings_uri is not None
+            and self.tokens_uri is not None
+            and _object_address(self.settings_uri) == _object_address(self.tokens_uri)
+        ):
+            raise ValueError("SETTINGS_URI must name a different object from TOKENS_URI")
+        return self
 
     @field_validator("oauth_redirect_url")
     @classmethod
@@ -336,6 +368,17 @@ class Settings(BaseSettings):
         if value == "DEBUG" and info.data.get("app_env") not in ("development", "staging"):
             raise ValueError("DEBUG is accepted only when APP_ENV is development or staging")
         return value
+
+
+def _object_address(uri: str) -> tuple[str, str, str]:
+    """What an object URI points at, so `file:///a//b` and `file:///a/b` count as one object."""
+    parts = urlsplit(uri)
+    path = unquote(parts.path)
+    return (
+        parts.scheme,
+        parts.hostname or "",
+        posixpath.normpath(path) if parts.scheme == "file" else path,
+    )
 
 
 def invalid_keys(error: ValidationError) -> list[str]:

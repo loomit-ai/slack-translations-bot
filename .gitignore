@@ -44,4 +44,5 @@ __pycache__/
 htmlcov/
 
 token-storage.json
+settings-storage.json
 

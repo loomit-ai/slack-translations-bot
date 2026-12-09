@@ -3,7 +3,13 @@
 from typing import Any
 
 import pytest
-from tests.support.fake_ports import FakeClock, FakeDirectory, FakeResponder, RecordingTelemetry
+from tests.support.fake_ports import (
+    FakeClock,
+    FakeDirectory,
+    FakeLanguageSettings,
+    FakeResponder,
+    RecordingTelemetry,
+)
 
 from slack_translator.actions.send_offers import MAX_IN_FLIGHT, OFFER_LIFETIME, SendOffers
 from slack_translator.actions.translate_message import HomeWorkspace, TranslationPolicy
@@ -34,7 +40,7 @@ def member(**overrides: Any) -> UserFacts:
 def policy() -> TranslationPolicy:
     return TranslationPolicy(
         allowlist=(CHANNEL,),
-        languages=LANGUAGES,
+        settings=FakeLanguageSettings(LANGUAGES),
         read_language=LanguageCode("en"),
         min_confidence=0.7,
         classifier_timeout=3,

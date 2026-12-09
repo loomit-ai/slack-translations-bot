@@ -26,14 +26,19 @@ from slack_translator.domain.errors import (
     ModelCallRecord,
     ModelErrorCategory,
 )
-from slack_translator.domain.languages import SUPPORTED_LANGUAGES
+from slack_translator.domain.language_settings import RequestAction
+from slack_translator.domain.languages import SUPPORTED_LANGUAGES, Role
 from slack_translator.domain.ports import (
     AckKind,
     AuthorKind,
+    ChangeOutcome,
     ClassifyResult,
     DropReason,
     Entry,
     RefusalReason,
+    SettingsInvalidReason,
+    SettingsReadOutcome,
+    SettingsSource,
     SlackCallOutcome,
     TraceStep,
     TranslateOutcome,
@@ -52,11 +57,13 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
         "slack_error", "drop_reason", "recipient_count", "exception_type", "refusal_reason",
         "author_kind", "logger", "channel_count", "step", "provider_error", "token_reason",
         "edited", "verification", "missing_settings", "component", "backend", "object_exists",
+        "source", "seeded", "language_count", "customer_count", "action", "role", "attempts",
+        "invalid_reason",
     }
 )  # fmt: skip
 
 # B-01 · fields only LOG_ERROR_DETAIL adds, on failure lines only.
-DETAIL_ONLY_FIELDS: Final = frozenset({"component", "backend", "object_exists"})
+DETAIL_ONLY_FIELDS: Final = frozenset({"component", "backend", "object_exists", "invalid_reason"})
 _COMPONENTS: Final = frozenset({"token_store", "translator", "classifier", "slack", "settings"})
 # CR-15: the part a model call belongs to, by its operation.
 _MODEL_COMPONENT: Final = {"detect": "classifier", "translate": "translator"}
@@ -74,6 +81,21 @@ POSTING_SETTINGS: Final = (
     "OAUTH_REDIRECT_URL",
     "OAUTH_STATE_SECRET",
 )
+
+# 21.12 · the closed sets the settings events may carry
+_SETTINGS_SOURCES: Final = frozenset({"startup", "refresh", "conflict", "change"})
+_SETTINGS_READ_OUTCOMES: Final = frozenset({"loaded", "unchanged", "seeded", "invalid", "error"})
+_SETTINGS_INVALID_REASONS: Final = frozenset(
+    {"json", "shape", "unknown_code", "duplicate_code", "read_language", "count", "too_large"}
+)
+_SETTINGS_ACTIONS: Final = frozenset({"add", "to_team", "to_customer", "remove"})
+_SETTINGS_CHANGE_OUTCOMES: Final = frozenset(
+    {
+        "saved", "unchanged", "conflict", "unavailable", "not_editable", "not_admin",
+        "unknown_language", "reading_language", "limit_reached", "not_listed",
+    }
+)  # fmt: skip
+_ROLES: Final = frozenset({"team", "customer"})
 
 # LOG-03
 THIRD_PARTY_LOGGERS: Final = ("slack_bolt", "slack_sdk", "aiohttp", "httpx", "httpcore")
@@ -323,6 +345,24 @@ class LogTelemetry:
             "Members with a stored token",
             registry=reg,
         )
+        self._settings_changes = Counter(
+            "translator_settings_changes_total",
+            "Language settings changes, by action and outcome (MET-17)",
+            ["action", "outcome"],
+            registry=reg,
+        )
+        self._settings_reads = Counter(
+            "translator_settings_reads_total",
+            "Reads of the language settings object, by source and outcome (MET-18)",
+            ["source", "outcome"],
+            registry=reg,
+        )
+        self._settings_languages = Gauge(
+            "translator_settings_languages",
+            "Configured languages in memory, by role (MET-19)",
+            ["role"],
+            registry=reg,
+        )
         self._ack = Histogram(
             "translator_ack_seconds",
             "Time to acknowledge a Slack interaction",
@@ -364,6 +404,82 @@ class LogTelemetry:
             "startup.posting_off",
             "WARNING",
             missing_settings=[name for name in missing if name in POSTING_SETTINGS] or None,
+        )
+
+    # Language settings (21.12)
+
+    def startup_settings_off(self) -> None:
+        self._emit("startup.settings_off", "WARNING", missing_settings=["SETTINGS_URI"])
+
+    def settings_read(self, *, source: SettingsSource, outcome: SettingsReadOutcome) -> None:
+        self._settings_reads.labels(
+            source if source in _SETTINGS_SOURCES else "other",
+            outcome if outcome in _SETTINGS_READ_OUTCOMES else "other",
+        ).inc()
+
+    def settings_loaded(
+        self, *, source: SettingsSource, seeded: bool, languages: Sequence[Role]
+    ) -> None:
+        team = sum(1 for role in languages if role == "team")
+        customer = sum(1 for role in languages if role == "customer")
+        self._settings_languages.labels("team").set(team)
+        self._settings_languages.labels("customer").set(customer)
+        self._emit(
+            "settings.loaded",
+            "INFO",
+            source=source if source in _SETTINGS_SOURCES else None,
+            seeded=bool(seeded),
+            language_count=team + customer,
+            customer_count=customer,
+        )
+
+    def settings_invalid(self, *, source: SettingsSource, reason: SettingsInvalidReason) -> None:
+        self._emit(
+            "settings.invalid",
+            "WARNING",
+            source=source if source in _SETTINGS_SOURCES else None,
+            error_category="invalid_object",
+            **self._detail_fields(
+                component="settings",
+                invalid_reason=reason if reason in _SETTINGS_INVALID_REASONS else None,
+            ),
+        )
+
+    def settings_unavailable(
+        self, *, source: SettingsSource, detail: FailureDetail | None = None
+    ) -> None:
+        fields: dict[str, Any] = {
+            "source": source if source in _SETTINGS_SOURCES else None,
+            "error_category": "storage",
+        }
+        extra = self._detail_of(detail, component="settings", error_category="storage")
+        # The category stays `storage`; the detail's own category is the token store's word.
+        extra.pop("error_category", None)
+        fields.update(extra)
+        self._emit("settings.unavailable", "WARNING", **fields)
+
+    def settings_changed(
+        self,
+        *,
+        correlation_id: str | None,
+        action: RequestAction,
+        language: str,
+        role: Role | None,
+        outcome: ChangeOutcome | Literal["not_admin"],
+        attempts: int,
+    ) -> None:
+        action_ = action if action in _SETTINGS_ACTIONS else "other"
+        outcome_ = outcome if outcome in _SETTINGS_CHANGE_OUTCOMES else "other"
+        self._settings_changes.labels(action_, outcome_).inc()
+        self._emit(
+            "settings.changed",
+            "INFO",
+            correlation_id=_identifier(correlation_id),
+            action=action_,
+            language=_language(language),
+            role=role if role in _ROLES else None,
+            outcome=outcome_,
+            attempts=attempts if attempts in (0, 1, 2) else None,
         )
 
     def channel_changed(

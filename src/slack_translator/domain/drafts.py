@@ -13,7 +13,12 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol, cast
 
-from slack_translator.domain.languages import ConfiguredLanguage, LanguageCode, Script
+from slack_translator.domain.languages import (
+    SUPPORTED_LANGUAGES,
+    ConfiguredLanguage,
+    LanguageCode,
+    Script,
+)
 from slack_translator.domain.messages import ResponseUrl
 from slack_translator.domain.text import neutralize_controls
 
@@ -212,11 +217,21 @@ def reply_targets(
 
 
 def target_name(tag: str, languages: Collection[ConfiguredLanguage]) -> str:
-    """The name a member reads for a target tag, with the script for Chinese."""
+    """The name a member reads for a target tag, with the script for Chinese. A draft keeps its
+    language after the language is removed from the list, so the catalog names it then (CR-17)."""
     base, _, script = tag.partition("-")
     if base == "zh":
         return "Chinese (Traditional)" if script == "Hant" else "Chinese (Simplified)"
-    return next((lang.name for lang in languages if lang.code == base), tag)
+    configured = next((lang.name for lang in languages if lang.code == base), None)
+    return configured or SUPPORTED_LANGUAGES.get(base, tag)
+
+
+def with_draft_target(targets: tuple[ReplyTarget, ...], tag: str) -> tuple[ReplyTarget, ...]:
+    """The dialog's options for an open draft: its own target stays selectable even after its
+    language was removed from the list (flow specification: open drafts keep their language)."""
+    if any(target.tag == tag for target in targets):
+        return targets
+    return (*targets, ReplyTarget(tag, target_name(tag, ())))
 
 
 # --- Validation (UI-22) --------------------------------------------------------------------

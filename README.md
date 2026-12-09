@@ -79,6 +79,26 @@ The Slack app needs the user scope `chat:write`, that redirect address, and the 
 when a member withdraws the permission or the app is removed, and a token that fails a check is
 revoked at once. If the store cannot be read the bot still starts and still translates.
 
+## Language settings (0.5)
+
+The configured languages live in one JSON object that the bot reads at startup, keeps in memory and
+reads again every `CONFIG_CACHE_TTL` seconds (default 60). Every request uses the copy in memory, so
+reading, offers and replies never wait for storage. Changes from Slack are written on top of the
+version last read; when someone else changed the object in between, the bot reads it again and
+applies the change once more.
+
+- **Not set up:** leave `SETTINGS_URI` empty. The bot uses `LANGUAGE_SEED` for the whole run and
+  logs `startup.settings_off`; nothing can be changed from Slack.
+- **Development:** `SETTINGS_URI=file:///absolute/path/settings.json` (three slashes, full path,
+  never the tokens file). A missing or empty file is created from `LANGUAGE_SEED`. In the project
+  folder, `settings-storage.json` is already ignored by git.
+- **Staging and production:** `SETTINGS_URI=s3://bucket/key`, with `s3:GetObject` and
+  `s3:PutObject` on that key. No KMS key: the bucket's default encryption applies.
+
+`docs/settings.schema.json` describes the format for editing by hand (regenerate it with
+`make settings-schema`). A file that breaks the rules is never overwritten: the bot keeps serving
+the last valid list, logs `settings.invalid`, and pauses changes from Slack until the file is fixed.
+
 ## Run the live-run drill
 
 ```sh
@@ -98,6 +118,10 @@ It is not part of `make check`, but the same rows run as tests in
 | D3 | The source is deleted before Retry: "This message is no longer available." and no model calls. |
 | D4 | Log scan at INFO and DEBUG: no source text, result, echoed error text or API key in any log line or counter, raw or JSON-escaped. |
 | D5.1 to D5.10 | The server side of the SL-001 table: Korean and French headings, thread reply, already English, formatting tokens, no text, unserved channel, outside workspace, an instruction-like message, and Retry in a thread. |
+| S1 | No `SETTINGS_URI`: one `startup.settings_off` line naming the key, and the seed's languages serve. |
+| S2 | An absent settings file is created from the seed, owner-only, before Slack connects, with one `seed` history entry. |
+| S3 | A hand edit that adds French is served to the next request after the next refresh. |
+| S4 | A hand edit that breaks the file: the last valid list keeps serving, `settings.invalid` is logged once, changes are paused and the file is never overwritten. |
 
 It cannot show what only a real Slack client shows: who else sees a message, a card replaced in
 place, the raw payload fields, or whether the menu entry is offered. Those stay in SL-001.

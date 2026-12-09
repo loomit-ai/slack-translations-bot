@@ -28,6 +28,7 @@ from slack_translator.domain.errors import (
     SlackDeliveryError,
 )
 from slack_translator.domain.languages import (
+    SUPPORTED_LANGUAGES,
     ConfiguredLanguage,
     LanguageCode,
     Script,
@@ -51,6 +52,7 @@ from slack_translator.domain.ports import (
     ClassifyResult,
     Clock,
     LanguageClassifier,
+    LanguageSettings,
     MemberDirectory,
     MessageReader,
     PrivateResponder,
@@ -93,16 +95,20 @@ class HomeWorkspace:
 @dataclass(frozen=True, slots=True)
 class TranslationPolicy:
     allowlist: tuple[str, ...]
-    languages: tuple[ConfiguredLanguage, ...]
+    # CR-17: each request reads `languages()` once, at its start, and keeps that snapshot.
+    settings: LanguageSettings
     read_language: LanguageCode
     min_confidence: float
     classifier_timeout: float
     translator_timeout: float
     member_email_domains: frozenset[str]
 
+    def languages(self) -> tuple[ConfiguredLanguage, ...]:
+        return self.settings.current().languages
+
     @property
     def read_language_name(self) -> str:
-        return next(lang.name for lang in self.languages if lang.code == self.read_language)
+        return SUPPORTED_LANGUAGES[self.read_language]
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +270,7 @@ class TranslateMessage:
                 input_chars=len(text),
             )
 
+        languages = self._policy.languages()
         cleaned = clean_for_detection(text)
         if letter_count(cleaned) < MIN_LETTERS:
             await self._finish(request, NothingToTranslate(), "nothing_to_translate", None, None)
@@ -280,10 +287,10 @@ class TranslateMessage:
                 script=request.script,
             )
         else:
-            detection = await self._detect(request, cleaned)
+            detection = await self._detect(request, cleaned, languages)
             decision = decide_read(
                 detection,
-                self._policy.languages,
+                languages,
                 self._policy.read_language,
                 self._policy.min_confidence,
             )
@@ -297,7 +304,7 @@ class TranslateMessage:
                     if isinstance(decision, Hinted)
                     else "unhinted"
                 ),
-                language=self._known_language(detection) if detection else None,
+                language=self._known_language(detection, languages) if detection else None,
                 script=detection.script if detection else None,
                 confidence=detection.confidence if detection else None,
             )
@@ -343,7 +350,7 @@ class TranslateMessage:
             source_language=source_name,
             source_language_code=hint,
             reply_value=self._reply_value(request, decision),
-            reply_language=self._customer_language_name(hint),
+            reply_language=self._customer_language_name(hint, languages),
         )
         await self._finish(request, outcome, "shown", self._policy.read_language, hint)
 
@@ -362,25 +369,26 @@ class TranslateMessage:
             )
         )
 
-    def _customer_language_name(self, code: LanguageCode | None) -> str | None:
+    @staticmethod
+    def _customer_language_name(
+        code: LanguageCode | None, languages: tuple[ConfiguredLanguage, ...]
+    ) -> str | None:
+        """Whether to offer Reply starts new work, so the configured list decides (CR-17)."""
         return next(
-            (
-                lang.name
-                for lang in self._policy.languages
-                if lang.code == code and lang.role == "customer"
-            ),
+            (lang.name for lang in languages if lang.code == code and lang.role == "customer"),
             None,
         )
 
     def _hint_from_offer(self, request: TranslateRequest) -> ReadDecision:
         """An offer names the language, so there is no detection (FLOW-03). The click translates
-        the current text and the offered language is only a hint: an edit does not change it."""
-        language = next(
-            (lang for lang in self._policy.languages if lang.code == request.language), None
-        )
-        if language is None:
+        the current text and the offered language is only a hint: an edit does not change it.
+
+        The code came from a button, so its name comes from the catalog: an offer stays usable
+        after its language is removed from the list (CR-17)."""
+        code = request.language
+        if code is None or code not in SUPPORTED_LANGUAGES:
             return Unhinted()
-        return Hinted(code=language.code, name=language.name, script=request.script)
+        return Hinted(code=code, name=SUPPORTED_LANGUAGES[code], script=request.script)
 
     async def _membership(
         self, request: TranslateRequest
@@ -400,8 +408,10 @@ class TranslateMessage:
         facts = await self._directory.user_facts(request.user_id)
         return membership(facts, home, self._policy.member_email_domains), source
 
-    async def _detect(self, request: TranslateRequest, cleaned: str) -> Detection | None:
-        candidates = candidates_of(self._policy.languages)
+    async def _detect(
+        self, request: TranslateRequest, cleaned: str, languages: tuple[ConfiguredLanguage, ...]
+    ) -> Detection | None:
+        candidates = candidates_of(languages)
         try:
             async with asyncio.timeout(self._policy.classifier_timeout):
                 detection = await self._classifier.detect(cleaned, candidates)
@@ -410,21 +420,22 @@ class TranslateMessage:
             return None
         self._classified(
             request,
-            self._known_language(detection),
-            self._classify_result(detection),
+            self._known_language(detection, languages),
+            self._classify_result(detection, languages),
             detection.confidence,
             detection.script,
         )
         return detection
 
-    def _known_language(self, detection: Detection) -> str:
-        known = {lang.code for lang in self._policy.languages}
+    @staticmethod
+    def _known_language(detection: Detection, languages: tuple[ConfiguredLanguage, ...]) -> str:
+        known = {lang.code for lang in languages}
         return detection.language if detection.language in known else "other"
 
-    def _classify_result(self, detection: Detection) -> ClassifyResult:
-        configured = next(
-            (lang for lang in self._policy.languages if lang.code == detection.language), None
-        )
+    def _classify_result(
+        self, detection: Detection, languages: tuple[ConfiguredLanguage, ...]
+    ) -> ClassifyResult:
+        configured = next((lang for lang in languages if lang.code == detection.language), None)
         if configured is None:
             return "other"
         if detection.confidence < self._policy.min_confidence:

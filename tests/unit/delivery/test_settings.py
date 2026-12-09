@@ -501,3 +501,87 @@ class TestLogErrorDetail:
 
     def test_anything_else_is_rejected(self) -> None:
         assert rejected_keys(LOG_ERROR_DETAIL="true") == ["LOG_ERROR_DETAIL"]
+
+
+class TestLanguageSettingsKeys:
+    """CFG-28 to CFG-30 (21.5): where the language settings live, who may change them, and how
+    often the object is read again."""
+
+    def test_defaults_settings_off_no_extra_admins_and_a_minute(self) -> None:
+        settings = build()
+        assert settings.settings_uri is None
+        assert settings.app_admins == frozenset()
+        assert settings.config_cache_ttl == 60
+
+    @pytest.mark.parametrize(
+        "uri", ["s3://x3m-settings/slack/settings.json", "file:///var/tmp/settings.json"]
+    )
+    def test_settings_uri_takes_the_same_forms_as_tokens_uri(self, uri: str) -> None:
+        assert build(SETTINGS_URI=uri).settings_uri == uri
+
+    def test_an_s3_settings_uri_needs_no_kms_key(self) -> None:
+        assert build(SETTINGS_URI="s3://bucket/settings.json").kms_key_id is None
+
+    @pytest.mark.parametrize("env", ["staging", "production"])
+    def test_a_file_is_refused_outside_development(self, env: str) -> None:
+        overrides = {"APP_ENV": env, "SETTINGS_URI": "file:///var/tmp/settings.json"}
+        if env == "production":
+            overrides["CHANNEL_ALLOWLIST"] = "C0123ABCDE"
+        assert rejected_keys(**overrides) == ["SETTINGS_URI"]
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "file://~/settings.json",
+            "file://relative/settings.json",
+            "file:///var/tmp/",
+            "s3://x3m-settings",
+            "s3://x3m-settings/",
+            "https://example.test/settings.json",
+            "settings.json",
+        ],
+    )
+    def test_a_malformed_settings_uri_is_refused_by_name(self, uri: str) -> None:
+        assert rejected_keys(SETTINGS_URI=uri) == ["SETTINGS_URI"]
+        (hint,) = hints(SETTINGS_URI=uri)
+        assert hint.startswith("SETTINGS_URI: ") and uri not in hint
+
+    def test_the_settings_uri_is_not_part_of_the_posting_all_or_none_rule(self) -> None:
+        assert build(SETTINGS_URI="file:///var/tmp/settings.json").tokens_uri is None
+
+    @pytest.mark.parametrize(
+        "settings_uri",
+        ["file:///var/tmp/slack-tokens.json", "file:///var/tmp//slack-tokens.json"],
+    )
+    def test_settings_and_tokens_must_be_two_objects(self, settings_uri: str) -> None:
+        with pytest.raises(ValidationError) as caught:
+            build(**OAUTH_KEYS, SETTINGS_URI=settings_uri)
+        assert invalid_keys(caught.value) == ["SETTINGS"]
+        assert any("different object from TOKENS_URI" in h for h in config_hints(caught.value))
+
+    def test_two_different_objects_are_accepted(self) -> None:
+        settings = build(**OAUTH_KEYS, SETTINGS_URI="file:///var/tmp/slack-settings.json")
+        assert settings.settings_uri != settings.tokens_uri
+
+    def test_app_admins_are_user_ids_without_duplicates(self) -> None:
+        settings = build(APP_ADMINS=" U0123ABCDE, W0123ABCDE ,U0123ABCDE")
+        assert settings.app_admins == frozenset({"U0123ABCDE", "W0123ABCDE"})
+
+    @pytest.mark.parametrize(
+        "value", ["U0123", "C0123ABCDE", "u0123abcde", "U0123ABCDE,,", "@federico"]
+    )
+    def test_anything_else_in_app_admins_is_refused(self, value: str) -> None:
+        assert rejected_keys(APP_ADMINS=value) == ["APP_ADMINS"]
+
+    def test_at_most_fifty_app_admins(self) -> None:
+        many = ",".join(f"U{i:09d}" for i in range(51))
+        assert rejected_keys(APP_ADMINS=many) == ["APP_ADMINS"]
+        assert len(build(APP_ADMINS=",".join(f"U{i:09d}" for i in range(50))).app_admins) == 50
+
+    @pytest.mark.parametrize(("value", "ok"), [("10", True), ("3600", True), ("9", False),
+                                               ("3601", False), ("soon", False)])  # fmt: skip
+    def test_config_cache_ttl_is_ten_seconds_to_an_hour(self, value: str, ok: bool) -> None:
+        if ok:
+            assert build(CONFIG_CACHE_TTL=value).config_cache_ttl == int(value)
+        else:
+            assert rejected_keys(CONFIG_CACHE_TTL=value) == ["CONFIG_CACHE_TTL"]

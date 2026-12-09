@@ -13,14 +13,20 @@ from slack_translator.delivery.settings import Settings
 from slack_translator.domain.ports import (
     Clock,
     LanguageClassifier,
+    LanguageSettings,
     Telemetry,
     Translator,
     UserTokenStore,
+)
+from slack_translator.infrastructure.language_settings_store import (
+    SettingsOff,
+    StoredLanguageSettings,
 )
 from slack_translator.infrastructure.lingua_classifier import LinguaClassifier
 from slack_translator.infrastructure.object_storage import (
     LocalFileStorage,
     ObjectStorage,
+    StorageConfigError,
     build_s3_storage,
 )
 from slack_translator.infrastructure.openai_translator import (
@@ -35,6 +41,15 @@ from slack_translator.infrastructure.token_store import ObjectTokenStore
 
 class AdaptersNotAvailable(RuntimeError):
     """A real adapter is not built yet."""
+
+
+class StorageSettingError(Exception):
+    """A storage address is placed where it must not be. `setting` names the key; the message is
+    the storage's fixed sentence, never the path (B-01)."""
+
+    def __init__(self, setting: str, error: StorageConfigError) -> None:
+        super().__init__(str(error))
+        self.setting = setting
 
 
 def build_telemetry(settings: Settings) -> Telemetry:
@@ -99,12 +114,34 @@ def build_token_store(
     """The members' tokens (ADR-010). None when `TOKENS_URI` is unset."""
     if settings.tokens_uri is None:
         return None
-    parts = urlsplit(settings.tokens_uri)
-    storage: ObjectStorage
-    if parts.scheme == "file":
-        storage = LocalFileStorage(Path(unquote(parts.path)), prefix=".tokens-")
-    else:
-        assert settings.kms_key_id is not None
-        bucket, key = parts.hostname or "", parts.path.lstrip("/")
-        storage = build_s3_storage(bucket, key, settings.kms_key_id)
+    assert settings.kms_key_id is not None or settings.tokens_uri.startswith("file:")
+    storage = _storage_at(settings.tokens_uri, "TOKENS_URI", settings.kms_key_id, ".tokens-")
     return ObjectTokenStore(storage=storage, telemetry=telemetry, clock=clock)
+
+
+def build_language_settings(
+    settings: Settings, telemetry: Telemetry, clock: Clock
+) -> LanguageSettings:
+    """The configured languages (ADR-015). Without `SETTINGS_URI` the seed serves the whole run.
+    The settings hold no secret, so no KMS key: the bucket's default encryption applies."""
+    if settings.settings_uri is None:
+        return SettingsOff(settings.language_seed, telemetry)
+    return StoredLanguageSettings(
+        storage=_storage_at(settings.settings_uri, "SETTINGS_URI", None, ".settings-"),
+        seed=settings.language_seed,
+        read_language=settings.read_language,
+        telemetry=telemetry,
+        clock=clock,
+        refresh_every=settings.config_cache_ttl,
+    )
+
+
+def _storage_at(uri: str, setting: str, kms_key_id: str | None, prefix: str) -> ObjectStorage:
+    parts = urlsplit(uri)
+    if parts.scheme == "file":
+        try:
+            return LocalFileStorage(Path(unquote(parts.path)), prefix=prefix)
+        except StorageConfigError as error:
+            raise StorageSettingError(setting, error) from None
+    bucket, key = parts.hostname or "", parts.path.lstrip("/")
+    return build_s3_storage(bucket, key, kms_key_id)

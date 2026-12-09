@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from tests.support.fake_ports import (
     FakeClock,
+    FakeLanguageSettings,
     FakeUserTokenStore,
     RecordingTelemetry,
     ScriptedClassifier,
@@ -202,7 +203,7 @@ def rig(*, tokens: bool = True, verify_button: bool = True) -> Rig:
     action = ReplyToDraft(
         policy=ReplyPolicy(
             allowlist=(CHANNEL,),
-            languages=LANGUAGES,
+            settings=FakeLanguageSettings(LANGUAGES),
             read_language=LanguageCode("en"),
             member_email_domains=frozenset({"x3mads.com"}),
             translator_timeout=5,

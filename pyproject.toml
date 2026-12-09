@@ -117,6 +117,8 @@ source_modules = [
     "slack_translator.actions",
     "slack_translator.delivery",
     "slack_translator.infrastructure.token_store",
+    "slack_translator.infrastructure.settings_file",
+    "slack_translator.infrastructure.language_settings_store",
     "slack_translator.infrastructure.telemetry",
     "slack_translator.infrastructure.slack_gateway",
     "slack_translator.infrastructure.openai_translator",

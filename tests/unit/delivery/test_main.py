@@ -65,3 +65,17 @@ def test_a_token_file_inside_the_repository_is_refused_by_name(
     err = capsys.readouterr().err
     assert err.startswith("config_invalid: TOKENS_URI\n  TOKENS_URI: the file must be")
     assert str(inside) not in err
+
+
+def test_a_settings_file_inside_the_repository_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """21.5: the settings file follows the token file's guard and names its own key."""
+    from pathlib import Path
+
+    inside = Path(__file__).resolve().parents[3] / "not-ignored-settings.json"
+    run_main(monkeypatch, SETTINGS_URI=f"file://{inside}")
+
+    err = capsys.readouterr().err
+    assert err.startswith("config_invalid: SETTINGS_URI\n  SETTINGS_URI: the file must be")
+    assert str(inside) not in err

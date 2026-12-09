@@ -23,11 +23,15 @@ ALLOWED_FIELDS = {
     "attempt", "latency_ms", "input_chars", "prompt_tokens", "completion_tokens", "outcome",
     "error_category", "http_status", "slack_method", "slack_error", "drop_reason", "provider_error",
     "recipient_count", "exception_type", "refusal_reason", "logger", "channel_count", "author_kind",
-    "step", "token_reason",
+    "step", "token_reason", "missing_settings", "source", "seeded", "language_count",
+    "customer_count", "action", "role", "attempts",
 }  # fmt: skip
 
 # MET-01 to MET-09: the metric families the exposition must carry.
 METRIC_FAMILIES = {
+    "translator_settings_changes_total",
+    "translator_settings_reads_total",
+    "translator_settings_languages",
     "translator_messages_classified_total",
     "translator_events_dropped_total",
     "translator_translations_requested_total",
@@ -168,6 +172,15 @@ EVERY_METHOD: list[Callable[[LogTelemetry], None]] = [
     lambda t: t.token_changed(outcome="deleted", reason="uninstalled", user_id=None),
     lambda t: t.token_changed(outcome="stored", reason="authorized", user_id="U0123ABCDE"),
     lambda t: t.token_changed(outcome="deleted", reason="refused_on_send", user_id="U0123ABCDE"),
+    lambda t: t.startup_settings_off(),
+    lambda t: t.settings_read(source="refresh", outcome="unchanged"),
+    lambda t: t.settings_loaded(source="startup", seeded=True, languages=("team", "customer")),
+    lambda t: t.settings_invalid(source="refresh", reason="unknown_code"),
+    lambda t: t.settings_unavailable(source="refresh"),
+    lambda t: t.settings_changed(
+        correlation_id="c1", action="add", language="vi", role="customer", outcome="saved",
+        attempts=2,
+    ),
 ]  # fmt: skip
 
 
@@ -1218,3 +1231,97 @@ class TestPostingOff:
         r.telemetry.startup_posting_off(missing=["TOKENS_URI", "file:///Users/someone", "xoxp-1"])
         (line,) = r.events
         assert line["missing_settings"] == ["TOKENS_URI"]
+
+
+class TestSettingsEvents:
+    """21.12: the settings lines carry fixed categories and counts, never a user ID or text."""
+
+    def test_startup_without_settings_names_the_key_only(self) -> None:
+        r = rig()
+        r.telemetry.startup_settings_off()
+        [line] = r.events
+        assert (line["event"], line["level"], line["missing_settings"]) == (
+            "startup.settings_off",
+            "WARNING",
+            ["SETTINGS_URI"],
+        )
+
+    def test_a_load_counts_the_languages_and_sets_the_gauge(self) -> None:
+        r = rig()
+        r.telemetry.settings_loaded(
+            source="refresh", seeded=False, languages=("team", "team", "customer")
+        )
+        [line] = r.events
+        assert {k: line[k] for k in ("event", "source", "seeded", "language_count",
+                                     "customer_count")} == {
+            "event": "settings.loaded", "source": "refresh", "seeded": False,
+            "language_count": 3, "customer_count": 1,
+        }  # fmt: skip
+        assert r.count("translator_settings_languages", role="team") == 2
+        assert r.count("translator_settings_languages", role="customer") == 1
+
+    def test_reads_are_counted_by_source_and_outcome(self) -> None:
+        r = rig()
+        r.telemetry.settings_read(source="startup", outcome="seeded")
+        r.telemetry.settings_read(source="refresh", outcome="error")
+        r.telemetry.settings_read(source="refresh", outcome="error")
+        assert r.count("translator_settings_reads_total", source="refresh", outcome="error") == 2
+        assert r.count("translator_settings_reads_total", source="startup", outcome="seeded") == 1
+        assert r.events == [], "reads are counted, not logged"
+
+    def test_an_invalid_object_gives_its_reason_only_with_detail_on(self) -> None:
+        off, on = detail_rig(False), detail_rig(True)
+        for r in (off, on):
+            r.telemetry.settings_invalid(source="refresh", reason="duplicate_code")
+        assert off.events[0]["error_category"] == "invalid_object"
+        assert "invalid_reason" not in off.events[0]
+        assert (on.events[0]["invalid_reason"], on.events[0]["component"]) == (
+            "duplicate_code",
+            "settings",
+        )
+
+    def test_an_outage_line_carries_the_storage_detail_only_when_on(self) -> None:
+        detail = FailureDetail(
+            component="settings", operation="read", error_category="storage_failed",
+            exception_type="PermissionError", backend="s3", object_exists=None,
+        )  # fmt: skip
+        off, on = detail_rig(False), detail_rig(True)
+        for r in (off, on):
+            r.telemetry.settings_unavailable(source="startup", detail=detail)
+        assert off.events[0] == {
+            **{k: off.events[0][k] for k in ("ts", "level", "app_env", "version")},
+            "event": "settings.unavailable", "source": "startup", "error_category": "storage",
+        }  # fmt: skip
+        line = on.events[0]
+        assert (line["component"], line["backend"], line["exception_type"]) == (
+            "settings", "s3", "PermissionError",
+        )  # fmt: skip
+        assert line["error_category"] == "storage"
+
+    def test_a_change_is_one_line_and_one_count_without_the_person(self) -> None:
+        r = rig()
+        r.telemetry.settings_changed(
+            correlation_id="c-7", action="remove", language="ko", role="customer",
+            outcome="not_admin", attempts=1,
+        )  # fmt: skip
+        [line] = r.events
+        assert {k: line[k] for k in ("event", "action", "language", "role", "outcome",
+                                     "attempts", "correlation_id")} == {
+            "event": "settings.changed", "action": "remove", "language": "ko",
+            "role": "customer", "outcome": "not_admin", "attempts": 1, "correlation_id": "c-7",
+        }  # fmt: skip
+        assert "user_id" not in line
+        assert (
+            r.count("translator_settings_changes_total", action="remove", outcome="not_admin") == 1
+        )
+
+    def test_values_outside_the_closed_sets_are_not_logged(self) -> None:
+        r = rig()
+        r.telemetry.settings_changed(
+            correlation_id="has spaces", action="drop", language="U0123SECRET",  # type: ignore[arg-type]
+            role="boss", outcome="whatever", attempts=7,  # type: ignore[arg-type]
+        )  # fmt: skip
+        [line] = r.events
+        assert (line["action"], line["outcome"], line["language"]) == ("other", "other", "other")
+        assert not {"role", "attempts", "correlation_id"} & set(line)
+        assert "U0123SECRET" not in r.lines[0]
