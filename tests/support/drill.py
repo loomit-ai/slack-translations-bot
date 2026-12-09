@@ -1391,7 +1391,9 @@ async def drill_h(factory: TranslatorFactory) -> list[Row]:
 
     async with scene(factory, env={"APP_ADMINS": APP_ADMIN}) as s:
         _people(s.slack)
-        row = Row("H7", "no SETTINGS_URI: not-set-up line, no controls; a forged change is refused")
+        row = Row(
+            "H7", "no SETTINGS_URI: admin not-set-up line, member plain list; forged change refused"
+        )
         w = await s.deliver(home_opened(APP_ADMIN))
         view = (w.published(APP_ADMIN) or [{}])[-1]
         row.expect(
@@ -1405,8 +1407,11 @@ async def drill_h(factory: TranslatorFactory) -> list[Row]:
         w = await s.deliver(home_opened(MEMBER, event_id="Ev0HOME0008"))
         view = (w.published(MEMBER) or [{}])[-1]
         row.expect(
-            "member sees the same line in place of who-can-change",
-            _block(view, "settings_status") is not None and _block(view, "settings_who") is None,
+            "member: the plain read-only list, no status line (UI-50 admin only)",
+            _block(view, "settings_status") is None
+            and _block(view, "settings_who") is not None
+            and _controls(view) == 0,
+            view.get("blocks"),
         )
         w = await s.deliver(row_click("to_team", "ko", user=APP_ADMIN))
         row.expect(

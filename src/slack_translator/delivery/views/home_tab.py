@@ -315,14 +315,16 @@ def remove_dialog(languages: LanguageList, code: LanguageCode) -> dict[str, obje
 
 
 def _status_line(tab: HomeTab) -> str | None:
-    """UI-50 as 21.18 settles it: paused and not-set-up for everyone, in place of the
-    who-can-change line; the cached-or-seed warning for admins only."""
+    """UI-50, admin view only (coordinator decision, 9 Dec 2026): members cannot act on the
+    store's state, so they always get the plain read-only list with the who-can-change line."""
+    if not tab.admin:
+        return None
     health, origin = tab.state.health, tab.state.origin
     if health == "invalid":
         return STATUS_PAUSED
     if health == "off":
         return STATUS_OFF
-    if health == "unreachable" and tab.admin:
+    if health == "unreachable":
         return STATUS_UNREACHABLE_SEED if origin == "seed" else STATUS_UNREACHABLE_STORED
     return None
 

@@ -222,16 +222,35 @@ class TestStatusLines:
             assert block(member, "settings_who") is not None
 
     @pytest.mark.parametrize(("health", "line"), [("invalid", PAUSED), ("off", OFF)])
-    def test_paused_and_not_set_up_replace_the_who_line_for_everyone(
+    def test_paused_and_not_set_up_are_shown_to_admins_without_controls(
         self, health: str, line: str
     ) -> None:
-        state = SettingsState("seed", health)  # type: ignore[arg-type]
-        for admin in (True, False):
-            blocks = tab(admin=admin, state=state)
-            assert text(blocks, "settings_status") == line
-            assert block(blocks, "settings_who") is None
-            assert not any("accessory" in b for b in blocks)
-            assert block(blocks, "settings_add") is None
+        blocks = tab(state=SettingsState("seed", health))  # type: ignore[arg-type]
+        assert text(blocks, "settings_status") == line
+        assert block(blocks, "settings_who") is None
+        assert not any("accessory" in b for b in blocks)
+        assert block(blocks, "settings_add") is None
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            SettingsState("stored", "unreachable"),
+            SettingsState("seed", "unreachable"),
+            SettingsState("stored", "invalid"),
+            SettingsState("seed", "invalid"),
+            SettingsState("seed", "off"),
+        ],
+        ids=["unreachable stored", "unreachable seed", "invalid stored", "invalid seed", "off"],
+    )
+    def test_a_member_never_gets_a_status_line(self, state: SettingsState) -> None:
+        """Coordinator decision, 9 Dec 2026 (UI-50): admin view only; members cannot act on it."""
+        blocks = tab(admin=False, state=state)
+        assert block(blocks, "settings_status") is None
+        assert text(blocks, "settings_who") == (
+            "Only workspace admins and app admins can change these languages."
+        )
+        assert ids(blocks) == ids(tab(admin=False))
+        assert not any("accessory" in b for b in blocks)
 
     def test_the_notice_comes_after_the_status_line(self) -> None:
         notice = Notice("paused", ChangeRequest("to_team", LanguageCode("ko")))
