@@ -1346,7 +1346,7 @@ async def drill_h(factory: TranslatorFactory) -> list[Row]:
             rows.append(row)
 
             row = Row(
-                "H6", "settings action sent by a non-admin member: nothing changes, no notice"
+                "H6", "settings action by a non-admin member: nothing changes, one refusal notice"
             )
             before = path.read_bytes()
             w = await s.deliver(row_click("remove", "ko", user=MEMBER))
@@ -1358,10 +1358,20 @@ async def drill_h(factory: TranslatorFactory) -> list[Row]:
             # A window runs to the end, so `w` holds every click above.
             views = w.published(MEMBER)
             row.expect(
-                "a read-only view for each of the three clicks, no controls, no notice",
+                "a read-only view for each of the three clicks, no controls, the refusal notice",
                 len(views) == 3
-                and all(_controls(v) == 0 and _block(v, "settings_notice") is None for v in views),
-                len(views),
+                and all(
+                    _controls(v) == 0
+                    and _text_of(v, "settings_notice")
+                    == "You can’t change languages. Only workspace admins and app admins can."
+                    for v in views
+                ),
+                [_text_of(v, "settings_notice") for v in views],
+            )
+            w6 = await s.deliver(home_opened(MEMBER, event_id="Ev0HOME0009"))
+            row.expect(
+                "the next plain open has no notice",
+                _block((w6.published(MEMBER) or [{}])[-1], "settings_notice") is None,
             )
             row.expect(
                 "not_admin logged for the two changes, nothing saved",

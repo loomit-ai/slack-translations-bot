@@ -189,9 +189,20 @@ class TestReadOnlyView:
             "Only workspace admins and app admins can change these languages."
         )
 
-    def test_a_notice_is_never_shown_to_a_member(self) -> None:
+    def test_a_change_notice_is_never_shown_to_a_member(self) -> None:
         notice = Notice("saved", ChangeRequest("remove", LanguageCode("ko")))
         assert block(tab(admin=False, notice=notice), "settings_notice") is None
+
+    def test_a_refused_action_gets_the_not_admin_notice_after_the_who_line(self) -> None:
+        blocks = tab(admin=False, notice=Notice("not_admin"))
+        assert ids(blocks)[2:4] == ["settings_who", "settings_notice"]
+        assert text(blocks, "settings_notice") == (
+            "You can’t change languages. Only workspace admins and app admins can."
+        )
+        assert not any("accessory" in b for b in blocks)
+
+    def test_a_plain_open_has_no_notice(self) -> None:
+        assert block(tab(admin=False), "settings_notice") is None
 
 
 class TestStatusLines:

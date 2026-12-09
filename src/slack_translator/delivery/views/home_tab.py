@@ -77,6 +77,9 @@ STATUS_OFF: Final = (
     "Language changes aren’t set up for this bot. This list comes from its configuration."
 )
 
+# 21.18: after a person's own settings action is refused because they are not an admin.
+NOT_ADMIN_NOTICE: Final = "You can’t change languages. Only workspace admins and app admins can."
+
 # UI-45
 PLACEHOLDER: Final = "Type a name or code"
 HINT: Final = f"Only languages {APP_NAME} can detect are listed."
@@ -129,7 +132,8 @@ def home_blocks(tab: HomeTab) -> list[dict[str, Any]]:
         blocks.append(_context(STATUS_BLOCK, status, "plain_text"))
     elif not tab.admin:
         blocks.append(_context(WHO_BLOCK, WHO, "plain_text"))
-    if tab.notice is not None and tab.admin:  # UI-42: a member's view carries no notice
+    # A member's view carries one notice only: the refusal of their own action (21.18).
+    if tab.notice is not None and (tab.admin or tab.notice.kind == "not_admin"):
         blocks.append(
             {
                 "type": "section",
@@ -177,7 +181,10 @@ def home_blocks(tab: HomeTab) -> list[dict[str, Any]]:
 
 def notice_text(notice: Notice) -> str:
     """UI-47, word for word."""
+    if notice.kind == "not_admin":
+        return NOT_ADMIN_NOTICE
     request = notice.request
+    assert request is not None, "every notice but not_admin names the change"
     name = language_name(request.code)
     kind = notice.kind
     if kind == "saved":

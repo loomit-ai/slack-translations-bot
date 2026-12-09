@@ -39,6 +39,7 @@ NoticeKind = Literal[
     "limit_reached",
     "reading_language",
     "not_listed",  # unknown_language or not_listed
+    "not_admin",  # the person's own action was refused: they are not (or no longer) an admin
 ]
 
 _VERSION: Final = 1
@@ -50,10 +51,11 @@ ROW_VALUE_LIMIT: Final = 150
 
 @dataclass(frozen=True, slots=True)
 class Notice:
-    """UI-47: the result of one change, shown only to the admin who made it."""
+    """UI-47: the result of one change, shown only to the person who asked for it. `request` is
+    None only for `not_admin`, which names no language."""
 
     kind: NoticeKind
-    request: ChangeRequest
+    request: ChangeRequest | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -113,7 +113,7 @@ class ChangeLanguages:
         if person is None:
             return
         if not person.admin:
-            await self._publish_tab(user_id, admin=False)
+            await self._publish_tab(user_id, admin=False, notice=Notice("not_admin"))
             return
         await self._open(trigger_id, self._presenter.add_dialog(self._settings.current()))
 
@@ -154,7 +154,7 @@ class ChangeLanguages:
         if person is None:
             return
         if not person.admin:
-            await self._publish_tab(user_id, admin=False)
+            await self._publish_tab(user_id, admin=False, notice=Notice("not_admin"))
             return
         current = self._settings.current()
         request = ChangeRequest(action="remove", code=code)
@@ -175,7 +175,7 @@ class ChangeLanguages:
         if person is None:
             return
         if not person.admin:
-            # REQ-18 / UI-49: nothing changes; the missing controls are the explanation.
+            # REQ-18 / UI-49: nothing changes; the read-only view says why (21.18).
             self._telemetry.settings_changed(
                 correlation_id=correlation_id,
                 action=request.action,
@@ -184,7 +184,7 @@ class ChangeLanguages:
                 outcome="not_admin",
                 attempts=0,
             )
-            await self._publish_tab(user_id, admin=False)
+            await self._publish_tab(user_id, admin=False, notice=Notice("not_admin"))
             return
         outcome = await self._settings.change(request, by=user_id, correlation_id=correlation_id)
         state = self._settings.state()
@@ -231,7 +231,7 @@ class ChangeLanguages:
             state=self._settings.state(),
             admin=admin,
             read_language=self._policy.read_language,
-            notice=notice if admin else None,
+            notice=notice if admin or (notice is not None and notice.kind == "not_admin") else None,
         )
         await self._publish(user_id, self._presenter.home(tab), "admin" if admin else "read_only")
 

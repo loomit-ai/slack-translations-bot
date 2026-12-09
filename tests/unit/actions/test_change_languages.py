@@ -201,7 +201,7 @@ class TestShow:
         await r.action.show(user, correlation_id=CID)
 
         tab = r.last_tab(user)
-        assert tab.admin is admin and tab.notice is None
+        assert tab.admin is admin and tab.notice is None  # a plain open never has a notice
         assert tab.languages is r.settings.languages
         assert r.directory.lookups == [(user, False)]
         assert [e.fields for e in r.telemetry.named("home_published")] == [
@@ -249,7 +249,9 @@ class TestAdd:
         await r.action.open_add(MEMBER, "trigger-1", correlation_id=CID)
 
         assert r.responder.opened == []
-        assert r.last_tab(MEMBER).admin is False
+        tab = r.last_tab(MEMBER)
+        assert tab.admin is False
+        assert tab.notice is not None and tab.notice.kind == "not_admin"
 
     async def test_an_outsider_gets_nothing(self, r: Rig) -> None:
         await r.action.open_add(OUTSIDER, "trigger-1", correlation_id=CID)
@@ -328,7 +330,9 @@ class TestRemoveDialog:
         await r.action.open_remove(MEMBER, KO, "trigger-1", correlation_id=CID)
 
         assert r.responder.opened == []
-        assert r.last_tab(MEMBER).admin is False
+        tab = r.last_tab(MEMBER)
+        assert tab.admin is False
+        assert tab.notice is not None and tab.notice.kind == "not_admin"
 
     async def test_an_outsider_gets_nothing(self, r: Rig) -> None:
         await r.action.open_remove(OUTSIDER, KO, "trigger-1", correlation_id=CID)
@@ -358,7 +362,8 @@ class TestChange:
 
         assert r.settings.changes == []
         tab = r.last_tab(ADMIN)
-        assert tab.admin is False and tab.notice is None
+        assert tab.admin is False
+        assert tab.notice is not None and tab.notice.kind == "not_admin"
         assert r.telemetry.named("settings_changed")[0].fields == {
             "correlation_id": CID, "action": "remove", "language": "ko", "role": None,
             "outcome": "not_admin", "attempts": 0,
