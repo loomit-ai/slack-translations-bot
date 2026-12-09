@@ -13,9 +13,9 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from prometheus_client import generate_latest
 from pydantic import SecretStr
+from tests.support.fake_object_storage import FakeObjectStorage
 from tests.support.fake_ports import FakeClock, FakeDirectory
 from tests.support.fake_slack import FakeSlackServer
-from tests.support.fake_token_storage import FakeObjectStorage
 
 from slack_translator.actions.complete_authorization import CompleteAuthorization
 from slack_translator.actions.translate_message import HomeWorkspace

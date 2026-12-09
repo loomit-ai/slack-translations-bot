@@ -1,4 +1,4 @@
-"""20.10 · The two homes of the tokens object: a local file and S3 with SSE-KMS (TS-10)."""
+"""20.10, 21.5 (CR-16) · The two homes of one versioned object: a local file and S3 (TS-10)."""
 
 import os
 import stat
@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError
-from tests.support.fake_token_storage import FakeS3Client, client_error
+from tests.support.fake_object_storage import FakeS3Client, client_error
 
-from slack_translator.infrastructure.token_storage import (
+from slack_translator.infrastructure.object_storage import (
     CONNECT_TIMEOUT,
     MAX_ATTEMPTS,
     READ_TIMEOUT,
@@ -76,7 +76,7 @@ class TestLocalFile:
         with pytest.raises(StorageFailure) as raised:
             LocalFileStorage(blocker / "tokens.json").write(b"x", None)
 
-        assert str(raised.value) == "the token storage failed"
+        assert str(raised.value) == "the storage failed"
 
     def test_an_unreadable_file_is_a_storage_failure(self, tmp_path: Path) -> None:
         directory = tmp_path / "tokens.json"
@@ -126,6 +126,16 @@ class TestS3:
         stored = storage.read()
         assert stored is not None and stored.version == version and stored.data == b"one"
 
+    def test_without_a_key_no_encryption_header_is_sent(self) -> None:
+        client = FakeS3Client()
+        storage = S3Storage(client, BUCKET, "slack/settings.json", None)
+
+        storage.write(b"one", None)
+
+        [put] = client.puts
+        assert "ServerSideEncryption" not in put and "SSEKMSKeyId" not in put
+        assert put["IfNoneMatch"] == "*"
+
     def test_a_later_write_names_the_version_it_read(self) -> None:
         storage, client = self.storage()
         first = storage.write(b"one", None)
@@ -163,7 +173,7 @@ class TestS3:
         for call in (storage.read, lambda: storage.write(b"x", None)):
             with pytest.raises(StorageFailure) as raised:
                 call()
-            assert str(raised.value) == "the token storage failed"
+            assert str(raised.value) == "the storage failed"
             assert "provider text" not in str(raised.value)
             assert raised.value.__cause__ is None
 

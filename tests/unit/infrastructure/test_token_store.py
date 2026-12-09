@@ -6,8 +6,8 @@ import threading
 from datetime import UTC, datetime
 
 import pytest
+from tests.support.fake_object_storage import FakeObjectStorage
 from tests.support.fake_ports import RecordingTelemetry
-from tests.support.fake_token_storage import FakeObjectStorage
 from tests.support.model_fakes import SteppingClock
 
 from slack_translator.domain.errors import TokenStoreUnavailable

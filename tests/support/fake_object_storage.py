@@ -1,4 +1,5 @@
-"""TS-10 · Fakes for the tokens object: a storage that keeps a version, and an S3 client stub.
+"""TS-10 · Fakes for one stored object (tokens or settings): a storage that keeps a version, and
+an S3 client stub.
 
 `FakeS3Client` answers like S3 does: an ETag on every object, 412 `PreconditionFailed` for a
 failed `If-Match` or `If-None-Match`, `NoSuchKey` for an object that is not there. No AWS call.
@@ -11,7 +12,7 @@ from typing import Any
 
 from botocore.exceptions import ClientError
 
-from slack_translator.infrastructure.token_storage import (
+from slack_translator.infrastructure.object_storage import (
     StorageFailure,
     StoredObject,
     VersionConflict,
@@ -20,7 +21,7 @@ from slack_translator.infrastructure.token_storage import (
 
 @dataclass
 class FakeObjectStorage:
-    """A `TokenObjectStorage` that counts its calls and can be made to fail or to conflict."""
+    """An `ObjectStorage` that counts its calls and can be made to fail or to conflict."""
 
     data: bytes | None = None
     _counter: int = 0

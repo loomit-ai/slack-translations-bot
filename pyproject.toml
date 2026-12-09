@@ -110,7 +110,7 @@ forbidden_modules = ["httpx"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-name = "FF-01 boto3 only in infrastructure.token_storage"
+name = "FF-01 boto3 only in infrastructure.object_storage"
 type = "forbidden"
 source_modules = [
     "slack_translator.domain",

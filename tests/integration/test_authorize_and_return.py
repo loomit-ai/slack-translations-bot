@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from tests.integration.conftest import SETTINGS
+from tests.support.fake_object_storage import FakeObjectStorage
 from tests.support.fake_ports import (
     FakeClock,
     RecordingTelemetry,
@@ -21,7 +22,6 @@ from tests.support.fake_ports import (
     ScriptedTranslator,
 )
 from tests.support.fake_slack import FakeSlackServer
-from tests.support.fake_token_storage import FakeObjectStorage
 from tests.support.payloads import CHANNEL, HOME, MEMBER, THREAD_ROOT, TS
 
 from slack_translator.delivery.app import Application, Overrides, create_app

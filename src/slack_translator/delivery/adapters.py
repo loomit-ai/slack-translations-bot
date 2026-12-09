@@ -18,6 +18,11 @@ from slack_translator.domain.ports import (
     UserTokenStore,
 )
 from slack_translator.infrastructure.lingua_classifier import LinguaClassifier
+from slack_translator.infrastructure.object_storage import (
+    LocalFileStorage,
+    ObjectStorage,
+    build_s3_storage,
+)
 from slack_translator.infrastructure.openai_translator import (
     READING_PROMPT,
     REPLY_PROMPT,
@@ -25,11 +30,6 @@ from slack_translator.infrastructure.openai_translator import (
     OpenAITranslator,
 )
 from slack_translator.infrastructure.telemetry import LogTelemetry
-from slack_translator.infrastructure.token_storage import (
-    LocalFileStorage,
-    TokenObjectStorage,
-    build_s3_storage,
-)
 from slack_translator.infrastructure.token_store import ObjectTokenStore
 
 
@@ -100,9 +100,9 @@ def build_token_store(
     if settings.tokens_uri is None:
         return None
     parts = urlsplit(settings.tokens_uri)
-    storage: TokenObjectStorage
+    storage: ObjectStorage
     if parts.scheme == "file":
-        storage = LocalFileStorage(Path(unquote(parts.path)))
+        storage = LocalFileStorage(Path(unquote(parts.path)), prefix=".tokens-")
     else:
         assert settings.kms_key_id is not None
         bucket, key = parts.hostname or "", parts.path.lstrip("/")

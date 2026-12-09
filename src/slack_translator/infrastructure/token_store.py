@@ -18,10 +18,10 @@ from typing import Any, Final, Literal, cast
 from slack_translator.domain.errors import FailureDetail, TokenStoreUnavailable
 from slack_translator.domain.ports import Clock, Telemetry
 from slack_translator.domain.tokens import UserToken
-from slack_translator.infrastructure.token_storage import (
+from slack_translator.infrastructure.object_storage import (
+    ObjectStorage,
     StorageFailure,
     StoredObject,
-    TokenObjectStorage,
     VersionConflict,
 )
 
@@ -57,7 +57,7 @@ class ObjectTokenStore:
     def __init__(
         self,
         *,
-        storage: TokenObjectStorage,
+        storage: ObjectStorage,
         telemetry: Telemetry,
         clock: Clock,
         now: Callable[[], datetime] = _utc_now,

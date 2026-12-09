@@ -63,5 +63,5 @@ def test_a_token_file_inside_the_repository_is_refused_by_name(
     )
 
     err = capsys.readouterr().err
-    assert err.startswith("config_invalid: TOKENS_URI\n  TOKENS_URI: the token file must be")
+    assert err.startswith("config_invalid: TOKENS_URI\n  TOKENS_URI: the file must be")
     assert str(inside) not in err

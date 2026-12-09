@@ -1,10 +1,11 @@
 # pyright: basic
-"""20.10 · Where the one tokens object lives: a local file in development, S3 with KMS elsewhere.
+"""20.10, 21.5 (CR-16) · Where one versioned object lives: a local file in development, S3
+elsewhere. The members' tokens and the language settings each use one.
 
 Both keep one object and give it a version. `write` succeeds only on top of the version the caller
 last read (`If-Match`; `If-None-Match: *` for the first write), so two writers cannot overwrite each
 other. Every method is synchronous: `ObjectTokenStore` runs them off the event loop. Nothing here
-logs, and no error carries the object or the storage's answer.
+logs, and no error carries the object, its path or the storage's answer.
 """
 
 import contextlib
@@ -40,7 +41,7 @@ class StorageFailure(Exception):
     """
 
     def __init__(self, *, exception_type: str | None = None, exists: bool | None = None) -> None:
-        super().__init__("the token storage failed")
+        super().__init__("the storage failed")
         self.exception_type = exception_type
         self.exists = exists
 
@@ -49,7 +50,7 @@ class StorageConfigError(Exception):
     """The storage is placed where it must not be."""
 
 
-class TokenObjectStorage(Protocol):
+class ObjectStorage(Protocol):
     @property
     def backend(self) -> str:
         """`file` or `s3`, for LOG_ERROR_DETAIL."""
@@ -70,16 +71,18 @@ class LocalFileStorage:
 
     A hash of the content stands in for the version, so the conflict path is the one S3 runs. The
     file is not encrypted: it is for development, and the path must not be tracked by git.
+    `prefix` names the temporary files, so two objects in one folder are told apart.
     """
 
     @property
     def backend(self) -> str:
         return "file"
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, prefix: str = ".object-") -> None:
         if not path.is_absolute():
-            raise StorageConfigError("the token file path must be absolute")
+            raise StorageConfigError("the file path must be absolute")
         self._path = path
+        self._prefix = prefix
         self._lock = threading.Lock()
         _refuse_tracked_location(path)
 
@@ -107,7 +110,7 @@ class LocalFileStorage:
                 raise VersionConflict
             try:
                 self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                handle, temporary = tempfile.mkstemp(dir=self._path.parent, prefix=".tokens-")
+                handle, temporary = tempfile.mkstemp(dir=self._path.parent, prefix=self._prefix)
             except OSError as error:
                 raise StorageFailure(exception_type=type(error).__name__) from None
             try:
@@ -142,7 +145,7 @@ def _refuse_tracked_location(path: Path) -> None:
             except (OSError, subprocess.SubprocessError):
                 ignored = 1
             if ignored != 0:
-                raise StorageConfigError("the token file must be outside git or ignored by it")
+                raise StorageConfigError("the file must be outside git or ignored by it")
             return
 
 
@@ -153,7 +156,9 @@ _MISSING_CODES: Final = frozenset({"NoSuchKey", "NotFound", "404"})
 
 
 class S3Storage:
-    """One S3 object, encrypted with SSE-KMS under a key used for nothing else (THR-01).
+    """One S3 object. With `kms_key_id` it is encrypted with SSE-KMS under that key (the tokens,
+    THR-01); with None no encryption header is sent and the bucket's default applies (the
+    settings, ADR-015).
 
     `client` is anything with boto3's `get_object` and `put_object`; tests pass a stub that keeps a
     version and answers 412. The version is the object's ETag, treated as opaque.
@@ -163,7 +168,7 @@ class S3Storage:
     def backend(self) -> str:
         return "s3"
 
-    def __init__(self, client: Any, bucket: str, key: str, kms_key_id: str) -> None:
+    def __init__(self, client: Any, bucket: str, key: str, kms_key_id: str | None) -> None:
         self._client = client
         self._bucket = bucket
         self._key = key
@@ -186,9 +191,10 @@ class S3Storage:
             "Key": self._key,
             "Body": data,
             "ContentType": "application/json",
-            "ServerSideEncryption": "aws:kms",
-            "SSEKMSKeyId": self._kms_key_id,
         }
+        if self._kms_key_id is not None:
+            arguments["ServerSideEncryption"] = "aws:kms"
+            arguments["SSEKMSKeyId"] = self._kms_key_id
         if expected_version is None:
             arguments["IfNoneMatch"] = "*"
         else:
@@ -211,7 +217,7 @@ def _error_code(error: Exception) -> str:
     return str(code or status or "")
 
 
-def build_s3_storage(bucket: str, key: str, kms_key_id: str) -> S3Storage:
+def build_s3_storage(bucket: str, key: str, kms_key_id: str | None) -> S3Storage:
     """The real client: 3 s to connect, 5 s to read, at most 2 attempts per call (1 retry)."""
     import boto3
     from botocore.config import Config
