@@ -59,7 +59,7 @@ Slack app configuration:
 | Event subscriptions | `app_home_opened` | Rendering the settings panel |
 | App Home | Home tab on | The language settings panel |
 | Interactivity | On | Buttons, modals, the shortcut, the settings panel |
-| Select menus: Options Load URL | The bot's options endpoint. Not needed in Socket Mode | Language search in the Add language modal |
+| Select menus: Options Load URL | Not set. The language search in the Add language modal is a static menu that Slack filters itself (decided by the Project lead, Dec 9, 2026) | Nothing |
 | Message shortcut | "Translate this message", callback `translate_message` | Entry to phase 2 when no offer is on screen |
 | Slash command | `/translate` | Top-level replies |
 | OAuth redirect URL | The bot's callback | Per-user authorization |
@@ -140,11 +140,11 @@ Last change: <user>, <date>
 
 1. **Render.** On `app_home_opened` with `tab` set to `home`, build the admin or read-only view for that user and call [`views.publish`](https://docs.slack.dev/reference/methods/views.publish) with their `user_id`. A Home tab view is per user and holds at most 100 blocks ([App Home guide](https://docs.slack.dev/surfaces/app-home)). After any change, publish again for the acting admin; other users get the new list the next time they open the tab.
 2. **Add.** The **Add language** button sends `block_actions` with a `trigger_id`. Open the modal `language_add` with two inputs:
-   - **Language:** an `external_select` searching the languages Lingua can detect (75), by code and English name. Slack calls the Options Load URL as the admin types; return up to 100 matches, with `min_query_length` set to 1.
+   - **Language:** a `static_select` listing every language Lingua can detect (75), sorted by English name and labelled with the name and the code, such as "Korean (ko)". A language already in the list is marked as already added. Slack filters the menu by name or code as the admin types, so the bot needs no options endpoint. The submitted code is still checked against that catalog. Decided by the Project lead on Dec 9, 2026, while the catalog fits Slack's limit of 100 options.
    - **Role:** radio buttons, Customer language by default.
 
    On submit, reject a language already in the list, or one beyond the limit, with `response_action: "errors"`. Otherwise save it, add an entry to the file's history, and publish the Home tab again.
-3. **Change or remove.** Each row except the reading language has an overflow menu with **Make team language** or **Make customer language**, and **Remove**. Remove asks for confirmation through Slack's confirm dialog. Each change is saved, added to the history and published like an addition.
+3. **Change or remove.** Each row except the reading language has an overflow menu with **Make team language** or **Make customer language**, and **Remove**. Remove opens a small **Remove language** dialog that names the language, and removes it only when the admin confirms there; closing the dialog changes nothing. Decided by the Project lead on Dec 9, 2026: Slack's confirm on an overflow menu applies to every option and cannot name the language. Each change is saved, added to the history and published like an addition.
 
 **Rules:**
 
