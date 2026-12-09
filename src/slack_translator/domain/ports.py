@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.errors import FailureDetail, ModelCallRecord
+from slack_translator.domain.home_tab import AddError, HomeTab, ViewKind
 from slack_translator.domain.language_settings import (
     ChangeRequest,
     LanguageList,
@@ -31,7 +32,7 @@ from slack_translator.domain.messages import (
 )
 from slack_translator.domain.tokens import UserToken
 
-Entry = Literal["shortcut", "offer", "retry", "reply", "command"]
+Entry = Literal["shortcut", "offer", "retry", "reply", "command", "home"]
 AckKind = Literal["shortcut", "action"]
 RefusalReason = Literal["workspace", "guest", "email_domain", "unverified", "channel", "not_owner"]
 DropReason = Literal["not_allowlisted", "subtype", "bot", "empty", "too_short", "duplicate"]
@@ -69,6 +70,7 @@ OfferOutcome = Literal["sent", "failed", "expired"]
 # Who wrote the message an offer is about, for the 0.2 review of decision 1.
 AuthorKind = Literal["x3m_member", "outside", "unverified"]
 SlackCallOutcome = Literal["ok", "rate_limited", "error", "timeout"]
+PublishOutcome = Literal["ok", "rate_limited", "failed"]
 # IF-11 · how a settings change ended. The refusal codes are `apply_change`'s.
 ChangeOutcome = (
     Literal["saved", "unchanged", "conflict", "unavailable", "not_editable"] | RefusalCode
@@ -137,7 +139,10 @@ class MessageReader(Protocol):
 class MemberDirectory(Protocol):
     """IF-05. Lookups are cached by the adapter."""
 
-    async def user_facts(self, user_id: str) -> UserFacts | None: ...
+    async def user_facts(self, user_id: str, *, fresh: bool = False) -> UserFacts | None:
+        """`fresh=True` skips the cache and refreshes it with the answer (IF-12): every
+        settings change looks the person up again (REQ-18)."""
+        ...
 
     def is_cached(self, user_id: str) -> bool:
         """Whether `user_facts` would answer from memory. Only for the debug trace (LOG-04)."""
@@ -252,8 +257,10 @@ class Telemetry(Protocol):
         entry: Entry,
         correlation_id: str,
         team_id: str | None,
-        channel_id: str,
-    ) -> None: ...
+        channel_id: str | None,
+    ) -> None:
+        """`channel_id` is None for the Home tab, which has no channel (entry `home`)."""
+        ...
 
     def event_dropped(
         self,
@@ -416,6 +423,16 @@ class Telemetry(Protocol):
         `health` is passed with `not_editable` and logged only with LOG_ERROR_DETAIL on (21.18)."""
         ...
 
+    def home_published(
+        self,
+        *,
+        view: ViewKind,
+        outcome: PublishOutcome,
+        slack_error: str | None = None,
+    ) -> None:
+        """`home.published` and MET-20: one `views.publish` ended (21.8, D-3)."""
+        ...
+
     def reply_previewed(
         self,
         *,
@@ -486,6 +503,33 @@ class LanguageSettings(Protocol):
     async def change(
         self, request: ChangeRequest, *, by: str, correlation_id: str | None = None
     ) -> ChangeOutcome: ...
+
+
+class HomeTabPublisher(Protocol):
+    """FLOW-12 · `views.publish` for one person. Never raises: the answer says how it went and
+    carries Slack's error code when Slack gave one (21.8, `home.published`)."""
+
+    async def publish_home(
+        self, user_id: str, view: dict[str, object]
+    ) -> tuple[PublishOutcome, str | None]: ...
+
+
+class SettingsPresenter(Protocol):
+    """The Designer's blocks for the Home tab and its dialogs (UI-41 to UI-50)."""
+
+    def home(self, tab: HomeTab) -> dict[str, object]: ...
+
+    def empty_home(self) -> dict[str, object]:
+        """D-3: one blank section, naming nothing."""
+        ...
+
+    def add_dialog(self, languages: LanguageList) -> dict[str, object]: ...
+
+    def remove_dialog(self, languages: LanguageList, code: LanguageCode) -> dict[str, object]: ...
+
+    def add_errors(self, error: AddError, code: LanguageCode | None) -> dict[str, str]:
+        """UI-45: `response_action: "errors"` keyed by the language block."""
+        ...
 
 
 class UserTokenStore(Protocol):

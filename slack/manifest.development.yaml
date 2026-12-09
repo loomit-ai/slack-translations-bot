@@ -5,6 +5,9 @@ display_information:
   name: loomit Translator (dev)
   description: Private translations for X3M staff. Development build.
 features:
+  app_home: # [0.5] language settings for members, changes for admins (FLOW-12)
+    home_tab_enabled: true
+    messages_tab_enabled: false
   bot_user:
     display_name: loomit Translator (dev)
     always_online: false
@@ -40,6 +43,7 @@ settings:
       - message.groups
       - member_joined_channel # CR-11: audit line when the bot is added to a channel
       - member_left_channel
+      - app_home_opened # [0.5] publish the Home tab when a member opens it (FLOW-12)
       - tokens_revoked # 0.3: a member withdrew the permission, so their stored token goes
       - app_uninstalled # 0.3: every stored token goes
   interactivity:

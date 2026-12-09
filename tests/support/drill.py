@@ -3,7 +3,8 @@
 It drives the real app (Bolt, real Lingua, the real translator adapter) against the fake Slack and
 the fake translator, then prints one PASS or FAIL line per row. Made-up text only, no Slack app,
 no keys. Rows D1 to D5 are the contract with the SL-001 live check; rows R1 to R6 are the server
-side of the 0.3 reply (Reply, preview, Send as the member). The same rows run as tests in
+side of the 0.3 reply (Reply, preview, Send as the member); S1 to S4 the language settings store
+and H1 to H7 the Home tab (0.5). The same rows run as tests in
 `tests/integration/test_drill.py`.
 
 Out of scope, because only a real Slack client shows it: who else can see a message, a card
@@ -41,6 +42,13 @@ from tests.support.fake_translator import (
     FakeTranslatorServer,
     behavior_from_arguments,
     build_parser,
+)
+from tests.support.home_payloads import (
+    add_click,
+    add_submission,
+    home_opened,
+    remove_submission,
+    row_click,
 )
 from tests.support.payloads import (
     CHANNEL,
@@ -156,6 +164,7 @@ class Window:
         self._lines = len(scene.lines)
         self._calls = len(scene.slack.calls)
         self.status: int | None = None
+        self.body: str | None = None
 
     @property
     def events(self) -> list[dict[str, Any]]:
@@ -192,6 +201,19 @@ class Window:
     def public_writes(self) -> list[str]:
         calls = self._scene.slack.calls[self._calls :]
         return [c.method for c in calls if c.kind == "public_write"]
+
+    def published(self, user: str | None = None) -> list[dict[str, Any]]:
+        """Home tab views published since the mark, for one person or everyone."""
+        calls = self._scene.slack.calls[self._calls :]
+        return [
+            _view_of(c.payload)
+            for c in calls
+            if c.method == "views.publish" and (user is None or c.payload.get("user_id") == user)
+        ]
+
+    def opened(self) -> list[dict[str, Any]]:
+        calls = self._scene.slack.calls[self._calls :]
+        return [_view_of(c.payload) for c in calls if c.method == "views.open"]
 
     def no_model_calls(self) -> bool:
         return not self.model_calls("translate") and not self.model_calls("detect")
@@ -289,7 +311,24 @@ class Scene:
         )
         await self.app.registry.drain()
         window.status = response.status if response is not None else None
+        window.body = response.body if response is not None else None
         await self._settle(window)
+        return window
+
+    async def deliver(self, payload: dict[str, Any]) -> Window:
+        """Any interaction or event, as Socket Mode delivers it."""
+        return await self._dispatch(payload, self.mark())
+
+    async def deliver_together(self, *payloads: dict[str, Any]) -> Window:
+        """Several interactions at the same moment, then everything they started."""
+        window = self.mark()
+        await asyncio.gather(
+            *(
+                self.app.bolt.async_dispatch(AsyncBoltRequest(body=p, mode="socket_mode"))
+                for p in payloads
+            )
+        )
+        await self.app.registry.drain()
         return window
 
     async def _settle(self, window: Window, within: float = 10.0) -> None:
@@ -1008,6 +1047,380 @@ async def drill_s(factory: TranslatorFactory) -> list[Row]:
     return rows
 
 
+ADMIN = "U0ADMIN001"  # a workspace admin in Slack (decision 8)
+APP_ADMIN = "U0ADMIN002"  # listed in APP_ADMINS
+OUTSIDER = "U0OUTSIDE1"  # home workspace, email outside the X3M domains
+CONNECT = "U0CONNECT1"  # a Slack Connect person from another workspace
+
+
+def _view_of(payload: dict[str, Any]) -> dict[str, Any]:
+    view = payload.get("view")
+    if isinstance(view, str):
+        view = json.loads(view)
+    return view if isinstance(view, dict) else {}
+
+
+def _block(view: Mapping[str, Any], block_id: str) -> dict[str, Any] | None:
+    return next((b for b in view.get("blocks", []) if b.get("block_id") == block_id), None)
+
+
+def _text_of(view: Mapping[str, Any], block_id: str) -> str | None:
+    block = _block(view, block_id)
+    if block is None:
+        return None
+    texts = _block_texts(block)
+    return texts[0] if texts else None
+
+
+def _controls(view: Mapping[str, Any]) -> int:
+    """Row menus plus the Add button: what a person could act on."""
+    return sum(
+        1
+        for b in view.get("blocks", [])
+        if (b.get("accessory") or {}).get("type") == "overflow"
+        or b.get("block_id") == "settings_add"
+    )
+
+
+def _rows(view: Mapping[str, Any]) -> list[str]:
+    return [
+        b["block_id"].removeprefix("language_row_")
+        for b in view.get("blocks", [])
+        if str(b.get("block_id", "")).startswith("language_row_")
+    ]
+
+
+def _people(slack: FakeSlackServer) -> None:
+    slack.add_user(ADMIN, is_admin=True, profile={"email": "admin@x3mads.com"})
+    slack.add_user(APP_ADMIN, profile={"email": "lead@x3mads.com"})
+    slack.add_user(OUTSIDER, profile={"email": "someone@example.com"})
+    slack.add_user(CONNECT, team_id="T0OTHER", is_stranger=True)
+
+
+def _file_languages(path: Path) -> dict[str, str]:
+    document = json.loads(path.read_bytes())
+    return {lang["code"]: lang["role"] for lang in document["languages"]}
+
+
+def _history(path: Path) -> list[tuple[str, str | None, str | None]]:
+    document = json.loads(path.read_bytes())
+    return [(h["action"], h["by"], h["code"]) for h in document["history"]]
+
+
+def _ids_in_logs(w: Window, *ids: str) -> list[str]:
+    return [e["event"] for e in w.events for i in ids if i in json.dumps(e)]
+
+
+async def drill_h(factory: TranslatorFactory) -> list[Row]:
+    """H · The Home tab: who sees what, Add, change role, Remove, two admins, refusals (0.5)."""
+    rows: list[Row] = []
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "settings.json"
+        env = {"SETTINGS_URI": f"file://{path}", "APP_ADMINS": APP_ADMIN}
+        async with scene(factory, env=env) as s:
+            _people(s.slack)
+
+            row = Row(
+                "H1", "Home tab: admin gets controls, member the list, outsider an empty view"
+            )
+            w = await s.deliver(home_opened(ADMIN))
+            admin_view = (w.published(ADMIN) or [{}])[-1]
+            row.expect(
+                "admin view with row menus and Add", _controls(admin_view) == 6, _rows(admin_view)
+            )
+            row.expect(
+                "reading language first, then team, then customers A to Z",
+                _rows(admin_view) == ["en", "es", "zh", "ko", "ru", "vi"],
+                _rows(admin_view),
+            )
+            row.expect(
+                "no who-can-change line for an admin", _block(admin_view, "settings_who") is None
+            )
+            w = await s.deliver(home_opened(APP_ADMIN, event_id="Ev0HOME0002"))
+            row.expect(
+                "APP_ADMINS gets the admin view",
+                _controls((w.published(APP_ADMIN) or [{}])[-1]) == 6,
+            )
+            w = await s.deliver(home_opened(MEMBER, event_id="Ev0HOME0003"))
+            member_view = (w.published(MEMBER) or [{}])[-1]
+            row.expect(
+                "member: the list, no controls",
+                _controls(member_view) == 0 and _rows(member_view) == _rows(admin_view),
+            )
+            row.expect(
+                "member: who-can-change line",
+                _text_of(member_view, "settings_who")
+                == "Only workspace admins and app admins can change these languages.",
+                member_view.get("blocks"),
+            )
+            w = await s.deliver(home_opened(OUTSIDER, event_id="Ev0HOME0004"))
+            empty = w.published(OUTSIDER)
+            row.expect(
+                "outsider: one empty view naming nothing (D-3)",
+                len(empty) == 1
+                and len(empty[0].get("blocks", [])) == 1
+                and _text_of(empty[0], "") is None
+                and not _rows(empty[0]),
+                empty,
+            )
+            row.expect(
+                "outsider counted as refused",
+                [e.get("refusal_reason") for e in w.named("request.refused")] == ["email_domain"],
+            )
+            w = await s.deliver(home_opened(CONNECT, event_id="Ev0HOME0005"))
+            row.expect("Slack Connect person: nothing published", not w.published())
+            w = await s.deliver(home_opened(MEMBER, tab="messages", event_id="Ev0HOME0006"))
+            row.expect("the Messages tab is not ours", not w.published() and not w.events)
+            row.counts, row.evidence = w.counts(), w.summary()
+            rows.append(row)
+
+            row = Row("H2", "Add Japanese: dialog closes, file saved, notice and last change")
+            w = await s.deliver(add_click(user=ADMIN))
+            dialog = (w.opened() or [{}])[-1]
+            pick = (_block(dialog, "language_pick") or {}).get("element", {})
+            options = [o["text"]["text"] for o in pick.get("options", [])]
+            row.expect(
+                "Add dialog lists the 75 catalog languages",
+                dialog.get("callback_id") == "language_add" and len(options) == 75,
+                len(options),
+            )
+            row.expect(
+                "Korean marked already added",
+                "Korean (ko) · already added" in options and "Japanese (ja)" in options,
+            )
+            w = await s.deliver(add_submission("ja", "customer", user=ADMIN))
+            row.expect("the dialog closes (empty acknowledgement)", not w.body, w.body)
+            row.expect(
+                "ja saved as customer",
+                _file_languages(path).get("ja") == "customer",
+                _file_languages(path),
+            )
+            row.expect(
+                "history names the admin",
+                _history(path)[-1] == ("add", ADMIN, "ja"),
+                _history(path),
+            )
+            tab = (w.published(ADMIN) or [{}])[-1]
+            row.expect(
+                "notice: Added Japanese as a customer language.",
+                _text_of(tab, "settings_notice") == "Added Japanese as a customer language.",
+                _text_of(tab, "settings_notice"),
+            )
+            last = _text_of(tab, "settings_last_change") or ""
+            row.expect(
+                "last change names the admin and the change",
+                last.startswith(
+                    f"Last change: <@{ADMIN}> added Japanese as a customer language · <!date^"
+                ),
+                last,
+            )
+            row.expect(
+                "one settings.changed saved, no person ID in the logs",
+                [e.get("outcome") for e in w.named("settings.changed")] == ["saved"]
+                and not _ids_in_logs(w, ADMIN),
+                _ids_in_logs(w, ADMIN),
+            )
+            w = await s.deliver(home_opened(ADMIN, event_id="Ev0HOME0007"))
+            row.expect(
+                "the next open shows no notice",
+                _block((w.published(ADMIN) or [{}])[-1], "settings_notice") is None,
+            )
+            row.counts, row.correlation_id, row.evidence = w.counts(), w.correlation_id, w.summary()
+            rows.append(row)
+
+            row = Row("H3", "Add dialog refuses from memory: already added, tampered code")
+            before = path.read_bytes()
+            w = await s.deliver(add_submission("ko", user=ADMIN))
+            errors = json.loads(w.body or "{}").get("errors", {})
+            row.expect(
+                "already in the list",
+                errors
+                == {
+                    "language_pick": "Korean is already in the list. To change its "
+                    "role, use the menu on its row."
+                },
+                errors,
+            )
+            w2 = await s.deliver(add_submission("xx", user=ADMIN))
+            errors = json.loads(w2.body or "{}").get("errors", {})
+            row.expect(
+                "tampered code",
+                errors == {"language_pick": "Choose a language from the list."},
+                errors,
+            )
+            w3 = await s.deliver(add_submission("en", user=ADMIN))
+            errors = json.loads(w3.body or "{}").get("errors", {})
+            row.expect(
+                "the reading language",
+                errors
+                == {"language_pick": "English is the reading language and can’t be changed."},
+                errors,
+            )
+            row.expect(
+                "no storage write, no publish",
+                path.read_bytes() == before and not w.published() and not w2.published(),
+            )
+            rows.append(row)
+
+            row = Row("H4", "Row menu: role change saves at once; Remove asks, then removes")
+            w = await s.deliver(row_click("to_team", "ja", user=ADMIN))
+            row.expect("ja is now team", _file_languages(path).get("ja") == "team")
+            row.expect(
+                "notice: Japanese is now a team language.",
+                _text_of((w.published(ADMIN) or [{}])[-1], "settings_notice")
+                == "Japanese is now a team language.",
+            )
+            w = await s.deliver(row_click("remove", "ja", user=ADMIN))
+            dialog = (w.opened() or [{}])[-1]
+            row.expect(
+                "Remove opens the dialog naming the language, nothing saved yet",
+                dialog.get("callback_id") == "language_remove"
+                and dialog.get("private_metadata") == "ja"
+                and "ja" in _file_languages(path),
+                dialog,
+            )
+            row.expect(
+                "the dialog's text",
+                (_block_texts(dialog["blocks"][0]) or [""])[0].startswith(
+                    "Remove Japanese (ja)? loomit Translator will stop recognizing Japanese"
+                ),
+            )
+            w = await s.deliver(remove_submission("ja", user=ADMIN))
+            row.expect("removed", "ja" not in _file_languages(path), _file_languages(path))
+            row.expect(
+                "notice: Removed Japanese.",
+                _text_of((w.published(ADMIN) or [{}])[-1], "settings_notice")
+                == "Removed Japanese.",
+            )
+            w = await s.deliver(remove_submission("ja", user=ADMIN))
+            row.expect(
+                "a second Remove is unchanged, one history entry",
+                _text_of((w.published(ADMIN) or [{}])[-1], "settings_notice")
+                == "Japanese was already removed."
+                and [h[0] for h in _history(path)].count("remove") == 1,
+            )
+            row.counts, row.correlation_id, row.evidence = w.counts(), w.correlation_id, w.summary()
+            rows.append(row)
+
+            row = Row("H5", "two admins save at the same moment: both in the file, each own notice")
+            entries = len(_history(path))
+            w = await s.deliver_together(
+                add_submission("de", "customer", user=ADMIN),
+                add_submission("fr", "team", user=APP_ADMIN),
+            )
+            langs = _file_languages(path)
+            row.expect(
+                "both languages saved",
+                langs.get("de") == "customer" and langs.get("fr") == "team",
+                langs,
+            )
+            row.expect(
+                "two history entries, one per admin",
+                sorted(_history(path)[entries:])
+                == sorted([("add", ADMIN, "de"), ("add", APP_ADMIN, "fr")]),
+                _history(path)[entries:],
+            )
+            row.expect(
+                "each admin sees their own notice",
+                _text_of((w.published(ADMIN) or [{}])[-1], "settings_notice")
+                == "Added German as a customer language."
+                and _text_of((w.published(APP_ADMIN) or [{}])[-1], "settings_notice")
+                == "Added French as a team language.",
+            )
+            row.expect(
+                "two settings.changed saved",
+                [e.get("outcome") for e in w.named("settings.changed")] == ["saved", "saved"],
+                w.named("settings.changed"),
+            )
+            w2 = await s.deliver_together(
+                row_click("to_team", "de", user=ADMIN), row_click("to_team", "de", user=APP_ADMIN)
+            )
+            outcomes = sorted(str(e.get("outcome")) for e in w2.named("settings.changed"))
+            row.expect(
+                "the same change twice: one saved, one unchanged",
+                outcomes == ["saved", "unchanged"]
+                and [h[0] for h in _history(path)].count("to_team") == 2,
+                outcomes,
+            )
+            row.counts, row.evidence = w.counts(), w.summary()
+            rows.append(row)
+
+            row = Row(
+                "H6", "settings action sent by a non-admin member: nothing changes, no notice"
+            )
+            before = path.read_bytes()
+            w = await s.deliver(row_click("remove", "ko", user=MEMBER))
+            await s.deliver(remove_submission("ko", user=MEMBER))
+            await s.deliver(row_click("to_team", "ko", user=MEMBER))
+            w4 = await s.deliver(add_submission("it", user=MEMBER))
+            row.expect("the file is untouched", path.read_bytes() == before)
+            row.expect("no dialog opened", not w.opened())
+            # A window runs to the end, so `w` holds every click above.
+            views = w.published(MEMBER)
+            row.expect(
+                "a read-only view for each of the three clicks, no controls, no notice",
+                len(views) == 3
+                and all(_controls(v) == 0 and _block(v, "settings_notice") is None for v in views),
+                len(views),
+            )
+            row.expect(
+                "not_admin logged for the two changes, nothing saved",
+                [e.get("outcome") for e in w.named("settings.changed")] == ["not_admin"] * 2,
+                w.named("settings.changed"),
+            )
+            errors = json.loads(w4.body or "{}").get("errors", {})
+            row.expect(
+                "Add dialog: You can no longer change languages.",
+                errors == {"language_pick": "You can no longer change languages."},
+                errors,
+            )
+            w5 = await s.deliver(row_click("to_team", "ko", user=OUTSIDER))
+            row.expect(
+                "an outsider's action: nothing published, counted",
+                not w5.published()
+                and [e.get("refusal_reason") for e in w5.named("request.refused")]
+                == ["email_domain"],
+            )
+            row.expect(
+                "no public writes, no person ID in the logs",
+                not s.slack.calls_of_kind("public_write") and not _ids_in_logs(w, MEMBER, OUTSIDER),
+                _ids_in_logs(w, MEMBER, OUTSIDER),
+            )
+            row.counts, row.evidence = w.counts(), w.summary()
+            rows.append(row)
+
+    async with scene(factory, env={"APP_ADMINS": APP_ADMIN}) as s:
+        _people(s.slack)
+        row = Row("H7", "no SETTINGS_URI: not-set-up line, no controls; a forged change is refused")
+        w = await s.deliver(home_opened(APP_ADMIN))
+        view = (w.published(APP_ADMIN) or [{}])[-1]
+        row.expect(
+            "admin: not-set-up line, no controls",
+            _text_of(view, "settings_status")
+            == "Language changes aren’t set up for this bot. This list comes from its "
+            "configuration."
+            and _controls(view) == 0,
+            view.get("blocks"),
+        )
+        w = await s.deliver(home_opened(MEMBER, event_id="Ev0HOME0008"))
+        view = (w.published(MEMBER) or [{}])[-1]
+        row.expect(
+            "member sees the same line in place of who-can-change",
+            _block(view, "settings_status") is not None and _block(view, "settings_who") is None,
+        )
+        w = await s.deliver(row_click("to_team", "ko", user=APP_ADMIN))
+        row.expect(
+            "forged change: not_editable with its notice",
+            [e.get("outcome") for e in w.named("settings.changed")] == ["not_editable"]
+            and _text_of((w.published(APP_ADMIN) or [{}])[-1], "settings_notice")
+            == "Your change to Korean wasn’t saved because language changes aren’t set up here.",
+            w.summary(),
+        )
+        row.counts, row.correlation_id, row.evidence = w.counts(), w.correlation_id, w.summary()
+        rows.append(row)
+    return rows
+
+
 GROUPS: dict[str, Callable[[TranslatorFactory], Awaitable[list[Row]]]] = {
     "D1": drill_d1,
     "D2": drill_d2,
@@ -1016,6 +1429,7 @@ GROUPS: dict[str, Callable[[TranslatorFactory], Awaitable[list[Row]]]] = {
     "D5": drill_d5,
     "R": drill_r,
     "S": drill_s,
+    "H": drill_h,
 }
 
 

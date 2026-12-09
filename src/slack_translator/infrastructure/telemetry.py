@@ -59,7 +59,7 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
         "author_kind", "logger", "channel_count", "step", "provider_error", "token_reason",
         "edited", "verification", "missing_settings", "component", "backend", "object_exists",
         "source", "seeded", "language_count", "customer_count", "action", "role", "attempts",
-        "invalid_reason", "health",
+        "invalid_reason", "health", "view",
     }
 )  # fmt: skip
 
@@ -149,7 +149,9 @@ _TRACE_OUTCOMES: Final[dict[str, frozenset[str]]] = {
     "verified": frozenset({"shown", "failed", "dropped", "busy"}),
 }
 _TRACE_STEPS: Final = frozenset(get_args(TraceStep))
-_ENTRIES: Final = frozenset({"shortcut", "offer", "retry", "reply", "command"})
+_ENTRIES: Final = frozenset({"shortcut", "offer", "retry", "reply", "command", "home"})
+_HOME_VIEWS: Final = frozenset({"admin", "read_only", "empty"})
+_PUBLISH_OUTCOMES: Final = frozenset({"ok", "rate_limited", "failed"})
 _REPLY_ENTRIES: Final = frozenset({"reply", "command"})
 _PREVIEW_OUTCOMES: Final = frozenset({"ready", "failed"})
 _VERIFY_OUTCOMES: Final = frozenset({"shown", "failed", "dropped", "busy"})
@@ -367,6 +369,12 @@ class LogTelemetry:
             ["role"],
             registry=reg,
         )
+        self._home_publishes = Counter(
+            "translator_home_publishes_total",
+            "Home tab views published, by view and outcome (MET-20)",
+            ["view", "outcome"],
+            registry=reg,
+        )
         self._ack = Histogram(
             "translator_ack_seconds",
             "Time to acknowledge a Slack interaction",
@@ -510,7 +518,7 @@ class LogTelemetry:
         entry: Entry,
         correlation_id: str,
         team_id: str | None,
-        channel_id: str,
+        channel_id: str | None,
     ) -> None:
         self._refused.labels(reason).inc()
         self._emit(
@@ -837,6 +845,28 @@ class LogTelemetry:
                 else None
             ),
             **extra,
+        )
+
+    def home_published(
+        self,
+        *,
+        view: Literal["admin", "read_only", "empty"],
+        outcome: Literal["ok", "rate_limited", "failed"],
+        slack_error: str | None = None,
+    ) -> None:
+        view_ = view if view in _HOME_VIEWS else "read_only"
+        outcome_ = outcome if outcome in _PUBLISH_OUTCOMES else "failed"
+        self._home_publishes.labels(view_, outcome_).inc()
+        self._emit(
+            "home.published",
+            "INFO" if outcome_ == "ok" else "WARNING",
+            view=view_,
+            outcome=outcome_,
+            slack_error=(
+                slack_error
+                if slack_error is not None and _SLACK_ERROR.fullmatch(slack_error)
+                else None
+            ),
         )
 
     def reply_previewed(

@@ -2,7 +2,7 @@
 
 import pytest
 
-from slack_translator.domain.boundary import channel_is_allowed, membership
+from slack_translator.domain.boundary import channel_is_allowed, may_edit_languages, membership
 from slack_translator.domain.messages import UserFacts
 
 HOME = "T0HOME"
@@ -82,3 +82,35 @@ def test_the_domains_come_from_the_caller_not_from_code() -> None:
         facts(email_domain="partner.example"), HOME, frozenset({"partner.example"})
     ) == ("member")
     assert membership(facts(), HOME, frozenset({"partner.example"})) == "email_domain"
+
+
+class TestMayEditLanguages:
+    """REQ-18 · decision 8 within decision 23."""
+
+    def check(self, user: str, value: UserFacts | None, admins: frozenset[str]) -> bool:
+        return may_edit_languages(user, value, admins, home_team_id=HOME, allowed_domains=DOMAINS)
+
+    def test_a_workspace_admin_who_is_a_member(self) -> None:
+        assert self.check("U0ADMIN01", facts(is_workspace_admin=True), frozenset())
+
+    def test_a_member_listed_in_app_admins(self) -> None:
+        assert self.check("U0LEAD001", facts(), frozenset({"U0LEAD001"}))
+
+    def test_a_plain_member_is_not(self) -> None:
+        assert not self.check("U0MEMBER1", facts(), frozenset({"U0LEAD001"}))
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            facts(email_domain="example.com", is_workspace_admin=True),
+            facts(team_id="T0OTHER", is_workspace_admin=True),
+            facts(is_bot=True, is_workspace_admin=True),
+            facts(deleted=True, is_workspace_admin=True),
+            facts(email_domain=None, is_workspace_admin=True),
+        ],
+    )
+    def test_app_admins_and_the_admin_flag_cannot_make_an_outsider_an_admin(
+        self, value: UserFacts | None
+    ) -> None:
+        assert not self.check("U0LEAD001", value, frozenset({"U0LEAD001"}))

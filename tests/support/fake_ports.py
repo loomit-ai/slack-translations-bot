@@ -184,6 +184,9 @@ class RecordingTelemetry:
     def settings_changed(self, **fields: Any) -> None:
         self._record("settings_changed", **fields)
 
+    def home_published(self, **fields: Any) -> None:
+        self._record("home_published", **fields)
+
     def token_store_call(self, **fields: Any) -> None:
         self._record("token_store_call", **fields)
 
@@ -228,7 +231,7 @@ class FakeDirectory:
     def is_cached(self, user_id: str) -> bool:
         return False
 
-    async def user_facts(self, user_id: str) -> Any:
+    async def user_facts(self, user_id: str, *, fresh: bool = False) -> Any:
         self.lookups.append(user_id)
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)

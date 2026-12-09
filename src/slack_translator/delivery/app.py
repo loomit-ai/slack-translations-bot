@@ -22,6 +22,7 @@ from slack_bolt.authorization import AuthorizeResult
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
+from slack_translator.actions.change_languages import ChangeLanguages, SettingsPolicy
 from slack_translator.actions.classify_message import ClassifyMessage, IntakePolicy
 from slack_translator.actions.complete_authorization import CompleteAuthorization
 from slack_translator.actions.reply_to_draft import ReplyPolicy, ReplyToDraft
@@ -35,9 +36,10 @@ from slack_translator.delivery import adapters
 from slack_translator.delivery.background import TaskRegistry
 from slack_translator.delivery.http.health import Readiness, build_health_app
 from slack_translator.delivery.http.oauth import oauth_routes
-from slack_translator.delivery.listeners import register_all, reply, token_events
+from slack_translator.delivery.listeners import home_tab, register_all, reply, token_events
 from slack_translator.delivery.listeners.context import ListenerContext
 from slack_translator.delivery.settings import Settings
+from slack_translator.delivery.views.home_tab import SlackSettingsPresenter
 from slack_translator.delivery.views.presenter import SlackReadPresenter
 from slack_translator.delivery.views.reply_cards import SlackDraftPresenter
 from slack_translator.domain.authorization import AuthorizationLinks
@@ -481,6 +483,23 @@ def create_app(settings: Settings, overrides: Overrides | None = None) -> Applic
         complete.after_save_failure = reply_to_draft.after_save_failure
     reply.register(bolt, context, reply_to_draft, settings.slash_command)
     listener_names = (*listener_names, *reply.NAMES, settings.slash_command)
+    # 0.5 · The Home tab: the language list for members, changes for admins (FLOW-12 to 14).
+    change_languages = ChangeLanguages(
+        policy=SettingsPolicy(
+            read_language=settings.read_language,
+            app_admins=settings.app_admins,
+            member_email_domains=settings.member_email_domains,
+        ),
+        home=home,
+        settings=language_settings,
+        directory=gateway,
+        responder=gateway,
+        publisher=gateway,
+        presenter=SlackSettingsPresenter(),
+        telemetry=telemetry,
+    )
+    home_tab.register(bolt, context, change_languages)
+    listener_names = (*listener_names, *home_tab.NAMES)
     if tokens is not None:
         token_events.register(bolt, tokens=tokens, telemetry=telemetry)
         listener_names = (*listener_names, token_events.REVOKED, token_events.UNINSTALLED)

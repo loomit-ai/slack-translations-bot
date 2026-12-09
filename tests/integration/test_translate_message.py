@@ -132,6 +132,12 @@ class TestAcknowledgement:
             "/translate",
             "draft_*",
             "draft_authorize",
+            # tests/integration/test_home_tab.py: the Home tab's acknowledgement tests.
+            "app_home_opened",
+            "settings_row",
+            "settings_add",
+            "language_add",
+            "language_remove",
         }
         assert set(h.app.listener_names) == covered
 

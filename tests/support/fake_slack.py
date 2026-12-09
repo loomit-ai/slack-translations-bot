@@ -29,7 +29,7 @@ READ_METHODS = frozenset(
         "chat.getPermalink",
     }
 )
-PRIVATE_WRITE_METHODS = frozenset({"chat.postEphemeral", "views.open"})
+PRIVATE_WRITE_METHODS = frozenset({"chat.postEphemeral", "views.open", "views.publish"})
 OAUTH_METHODS = frozenset({"oauth.v2.access", "auth.revoke"})
 RESPONSE_URL = "response_url"
 

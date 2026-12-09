@@ -35,3 +35,20 @@ def membership(
     if facts.email_domain.lower() not in allowed_domains:
         return "email_domain"
     return "member"
+
+
+def may_edit_languages(
+    user_id: str,
+    facts: UserFacts | None,
+    app_admins: Collection[str],
+    *,
+    home_team_id: str,
+    allowed_domains: Collection[str],
+) -> bool:
+    """REQ-18 · Decision 8 within decision 23: an X3M member who is a workspace owner or admin,
+    or is listed in APP_ADMINS. APP_ADMINS cannot make an outsider an admin; a failed lookup is
+    "not an admin"."""
+    if membership(facts, home_team_id, allowed_domains) != "member":
+        return False
+    assert facts is not None
+    return facts.is_workspace_admin or user_id in app_admins

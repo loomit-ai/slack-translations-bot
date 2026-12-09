@@ -113,7 +113,7 @@ class Directory:
     def __init__(self) -> None:
         self.facts: dict[str, UserFacts | None] = {MEMBER: MEMBER_FACTS, OTHER: MEMBER_FACTS}
 
-    async def user_facts(self, user_id: str) -> UserFacts | None:
+    async def user_facts(self, user_id: str, *, fresh: bool = False) -> UserFacts | None:
         return self.facts.get(user_id)
 
     def is_cached(self, user_id: str) -> bool:

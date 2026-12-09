@@ -99,6 +99,16 @@ applies the change once more.
 `make settings-schema`). A file that breaks the rules is never overwritten: the bot keeps serving
 the last valid list, logs `settings.invalid`, and pauses changes from Slack until the file is fixed.
 
+### The Home tab
+
+Every X3M member who opens the bot's **Home** tab sees the list. Workspace owners and admins, and
+the users listed in `APP_ADMINS` (comma-separated Slack user IDs), also get a menu on each row
+(**Make team language**, **Make customer language**, **Remove**) and an **Add language** button.
+Every change looks the person up again in Slack first, so a demoted admin changes nothing. The
+result shows as one sentence at the top of that admin's tab. Without `SETTINGS_URI`, or while the
+file is broken, the tab says so and shows no controls. The Slack app needs the Home tab enabled and
+the `app_home_opened` event (both manifests in `slack/` have them).
+
 ## Run the live-run drill
 
 ```sh
@@ -122,6 +132,13 @@ It is not part of `make check`, but the same rows run as tests in
 | S2 | An absent settings file is created from the seed, owner-only, before Slack connects, with one `seed` history entry. |
 | S3 | A hand edit that adds French is served to the next request after the next refresh. |
 | S4 | A hand edit that breaks the file: the last valid list keeps serving, `settings.invalid` is logged once, changes are paused and the file is never overwritten. |
+| H1 | Home tab: a workspace admin and an `APP_ADMINS` person get the controls, a member the list with the who-can-change line, a person outside the X3M domains one empty view, a Slack Connect person nothing. |
+| H2 | Add Japanese from the dialog: the dialog closes, the file holds it with the admin in the history, the tab shows "Added Japanese as a customer language." and the last-change line; no person ID in the logs. |
+| H3 | The Add dialog refuses from memory, with no storage call: a language already listed, a tampered code, the reading language. |
+| H4 | Row menu: a role change saves at once; Remove opens the dialog and saves nothing until it is confirmed; a second Remove is "already removed". |
+| H5 | Two admins save at the same moment: both changes are in the file, two history entries, each admin sees their own notice; the same change twice gives one saved and one unchanged. |
+| H6 | Settings actions sent by a non-admin member: the file is untouched, no dialog, the read-only view with no notice, `not_admin` logged; an outsider's action gets nothing. |
+| H7 | No `SETTINGS_URI`: the not-set-up line for admins and members, no controls, and a forged change is refused as `not_editable` with its notice. |
 
 It cannot show what only a real Slack client shows: who else sees a message, a card replaced in
 place, the raw payload fields, or whether the menu entry is offered. Those stay in SL-001.

@@ -24,7 +24,7 @@ from slack_translator.domain.messages import (
     SourceMessage,
     UserFacts,
 )
-from slack_translator.domain.ports import Clock, SlackCallOutcome, Telemetry
+from slack_translator.domain.ports import Clock, PublishOutcome, SlackCallOutcome, Telemetry
 from slack_translator.infrastructure.ttl_cache import TtlCache
 
 RESPONSE_URL_MAX_USES = 5
@@ -33,6 +33,8 @@ LOOKUP_LIFETIME = 10 * 60
 SERVED_LIFETIME = 10 * 60
 NOT_SERVED_LIFETIME = 60
 RETRY_AFTER_LIMIT = 5.0
+# 21.8: a rate-limited `views.publish` waits once when Slack asks for 10 seconds or less.
+PUBLISH_RETRY_AFTER_LIMIT = 10.0
 _GONE = frozenset({"message_not_found", "thread_not_found", "channel_not_found"})
 
 
@@ -133,6 +135,31 @@ class SlackGateway:
         except SlackApiError as error:
             raise SlackDeliveryError(_slack_error(error)) from None
 
+    async def publish_home(
+        self, user_id: str, view: dict[str, object]
+    ) -> tuple[PublishOutcome, str | None]:
+        """FLOW-12 · `views.publish` for one person. A rate limit is waited out once when Slack
+        asks for 10 seconds or less; anything else gives up. Never raises (21.8)."""
+        for attempt in (1, 2):
+            try:
+                await self._call(
+                    "views.publish",
+                    lambda: self._client.views_publish(user_id=user_id, view=view),
+                    retry_rate_limit=False,
+                )
+                return "ok", None
+            except SlackApiError as error:
+                status = getattr(error.response, "status_code", None)
+                if status != 429:
+                    return "failed", _slack_error(error)
+                wait = _retry_after(error)
+                if attempt == 2 or wait is None or wait > PUBLISH_RETRY_AFTER_LIMIT:
+                    return "rate_limited", "ratelimited"
+                await self._clock.sleep(wait)
+            except Exception:
+                return "failed", None
+        raise AssertionError("unreachable")
+
     async def fetch(self, ref: MessageRef) -> SourceMessage | None:
         try:
             if ref.thread_root_ts is not None:
@@ -177,8 +204,8 @@ class SlackGateway:
             self._served_no.get(channel_id) is not None
         )
 
-    async def user_facts(self, user_id: str) -> UserFacts | None:
-        cached = self._users.get(user_id)
+    async def user_facts(self, user_id: str, *, fresh: bool = False) -> UserFacts | None:
+        cached = None if fresh else self._users.get(user_id)
         if cached is not None:
             return cached
         try:
@@ -196,6 +223,9 @@ class SlackGateway:
             is_stranger=bool(user.get("is_stranger")),
             # Only the domain is kept. The address goes no further than this line (CR-09).
             email_domain=email_domain_of((user.get("profile") or {}).get("email")),
+            is_workspace_admin=any(
+                user.get(flag) is True for flag in ("is_admin", "is_owner", "is_primary_owner")
+            ),
         )
         if facts.team_id is not None:
             # An answer without a workspace is incomplete: it must not stick for 10 minutes.

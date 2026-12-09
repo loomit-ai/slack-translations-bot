@@ -32,6 +32,8 @@ class UserFacts:
     deleted: bool
     is_stranger: bool
     email_domain: str | None
+    # IF-12: users.info `is_admin`, `is_owner` or `is_primary_owner` (decision 8, CR-19).
+    is_workspace_admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
