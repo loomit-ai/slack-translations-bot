@@ -11,7 +11,7 @@ from tests.support.fake_object_storage import FakeObjectStorage
 from tests.support.fake_ports import RecordingTelemetry
 from tests.support.model_fakes import SteppingClock
 
-from slack_translator.domain.language_settings import ChangeRequest
+from slack_translator.domain.language_settings import ChangeRequest, SettingsState
 from slack_translator.domain.languages import LanguageCode, parse_language_seed
 from slack_translator.infrastructure.language_settings_store import (
     SettingsOff,
@@ -86,7 +86,7 @@ class TestStartup:
         assert document["history"] == [
             {"at": "2026-12-09T10:00:00Z", "by": None, "action": "seed", "code": None, "role": None}
         ]
-        assert storage.writes == 1 and store.stored and store.editable
+        assert storage.writes == 1 and store.state() == SettingsState("stored", "ok")
         assert reads(telemetry) == [("startup", "seeded")]
         [loaded] = telemetry.named("settings_loaded")
         assert loaded.fields == {
@@ -127,7 +127,7 @@ class TestStartup:
         await store.start()
 
         assert codes(store) == [("en", "team"), ("es", "team"), ("ko", "customer")]
-        assert not store.stored and store.editable
+        assert store.state() == SettingsState("seed", "unreachable"), "unseeded"
         assert len(telemetry.named("settings_unavailable")) == 1
 
         await store.refresh()
@@ -168,7 +168,7 @@ class TestInvalidObject:
         outcome = await store.change(add("vi"), by=ADMIN)
 
         assert codes(store) == [("en", "team"), ("es", "team"), ("ko", "customer")]
-        assert not store.editable and outcome == "not_editable"
+        assert store.state() == SettingsState("seed", "invalid") and outcome == "not_editable"
         assert storage.writes == 0 and storage.data == b'{"schemaVersion": 1, "languages": '
         [invalid] = telemetry.named("settings_invalid")
         assert invalid.fields == {"source": "startup", "reason": "json"}
@@ -186,7 +186,7 @@ class TestInvalidObject:
         await store.refresh()
 
         assert codes(store) == [("en", "team"), ("vi", "customer")]
-        assert not store.editable
+        assert store.state() == SettingsState("stored", "invalid")
         assert [e.fields["reason"] for e in telemetry.named("settings_invalid")] == ["unknown_code"]
 
         storage.external_write(stored("es:team"))
@@ -205,7 +205,8 @@ class TestInvalidObject:
         storage.external_write(stored("en:team", "ja:customer"))
         await store.refresh()
 
-        assert store.editable and codes(store) == [("en", "team"), ("ja", "customer")]
+        assert store.state() == SettingsState("stored", "ok")
+        assert codes(store) == [("en", "team"), ("ja", "customer")]
         assert await store.change(add("vi"), by=ADMIN) == "saved"
         assert reads(telemetry)[-1] == ("refresh", "loaded")
 
@@ -303,6 +304,7 @@ class TestChange:
             "role": "customer",
             "outcome": "saved",
             "attempts": 1,
+            "health": None,
         }
         assert telemetry.named("settings_loaded")[-1].fields["languages"] == (
             "team",
@@ -433,7 +435,54 @@ class TestSettingsOff:
         telemetry = RecordingTelemetry()
         off = SettingsOff(SEED, telemetry)  # type: ignore[arg-type]
 
-        assert off.current().languages == SEED and not off.editable
+        assert off.current().languages == SEED
+        assert off.state() == SettingsState("seed", "off") and not off.state().editable
         assert await off.change(add("vi"), by=ADMIN, correlation_id="c-9") == "not_editable"
         [changed] = telemetry.named("settings_changed")
-        assert changed.fields["outcome"] == "not_editable"
+        assert (changed.fields["outcome"], changed.fields["health"]) == ("not_editable", "off")
+
+
+class TestState:
+    """21.18 (D-4): origin and health, read from memory only."""
+
+    async def test_an_unreachable_store_still_tries_a_save_and_a_good_write_heals_it(
+        self,
+    ) -> None:
+        storage = FakeObjectStorage()
+        storage.external_write(stored("en:team", "ko:customer"))
+        store, _, _, _ = make(storage)
+        await store.start()
+        storage.fail_reads = 1
+        await store.refresh()
+        assert store.state() == SettingsState("stored", "unreachable")
+        assert store.state().editable
+
+        assert await store.change(add("vi"), by=ADMIN) == "saved"
+        assert store.state() == SettingsState("stored", "ok")
+
+    async def test_a_failed_write_makes_it_unreachable(self) -> None:
+        storage = FakeObjectStorage()
+        storage.external_write(stored("en:team", "ko:customer"))
+        store, _, _, _ = make(storage)
+        await store.start()
+        storage.fail_writes = 1
+
+        assert await store.change(add("vi"), by=ADMIN) == "unavailable"
+        assert store.state() == SettingsState("stored", "unreachable")
+
+    async def test_unreachable_from_the_start_serves_the_seed(self) -> None:
+        store, _, _, _ = make(FakeObjectStorage(fail_reads=1))
+        await store.start()
+        assert store.state() == SettingsState("seed", "unreachable")
+
+    async def test_invalid_refuses_with_no_storage_call_and_names_the_health(self) -> None:
+        storage = FakeObjectStorage()
+        storage.external_write(b"[]")
+        store, _, telemetry, _ = make(storage)
+        await store.start()
+        calls = (storage.reads, storage.write_attempts)
+
+        assert await store.change(add("vi"), by=ADMIN) == "not_editable"
+        assert (storage.reads, storage.write_attempts) == calls
+        assert not store.state().editable
+        assert telemetry.named("settings_changed")[0].fields["health"] == "invalid"

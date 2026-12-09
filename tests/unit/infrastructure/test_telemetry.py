@@ -1325,3 +1325,18 @@ class TestSettingsEvents:
         assert (line["action"], line["outcome"], line["language"]) == ("other", "other", "other")
         assert not {"role", "attempts", "correlation_id"} & set(line)
         assert "U0123SECRET" not in r.lines[0]
+
+
+def test_not_editable_carries_the_health_only_with_detail_on() -> None:
+    off, on = detail_rig(False), detail_rig(True)
+    for r in (off, on):
+        r.telemetry.settings_changed(
+            correlation_id="c-1", action="add", language="vi", role="customer",
+            outcome="not_editable", attempts=1, health="invalid",
+        )  # fmt: skip
+        r.telemetry.settings_changed(
+            correlation_id="c-2", action="add", language="vi", role="customer",
+            outcome="saved", attempts=1, health="ok",
+        )  # fmt: skip
+    assert "health" not in off.events[0] and "health" not in off.events[1]
+    assert on.events[0]["health"] == "invalid" and "health" not in on.events[1]

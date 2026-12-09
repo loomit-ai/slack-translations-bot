@@ -7,7 +7,12 @@ from typing import Any
 
 from slack_translator.domain.detection import Detection
 from slack_translator.domain.errors import FailureDetail, ModelCallRecord, TokenStoreUnavailable
-from slack_translator.domain.language_settings import ChangeRequest, LanguageList
+from slack_translator.domain.language_settings import (
+    ChangeRequest,
+    LanguageList,
+    SettingsHealth,
+    SettingsState,
+)
 from slack_translator.domain.languages import ConfiguredLanguage, LanguageCandidate, LanguageCode
 from slack_translator.domain.ports import ChangeOutcome
 from slack_translator.domain.tokens import UserToken
@@ -325,8 +330,11 @@ class FakeLanguageSettings:
     def __init__(self, languages: tuple[ConfiguredLanguage, ...]) -> None:
         self.languages = languages
         self.reads = 0
-        self.editable = True
+        self.health: SettingsHealth = "ok"
         self.changes: list[tuple[ChangeRequest, str]] = []
+
+    def state(self) -> SettingsState:
+        return SettingsState(origin="stored", health=self.health)
 
     def current(self) -> LanguageList:
         self.reads += 1

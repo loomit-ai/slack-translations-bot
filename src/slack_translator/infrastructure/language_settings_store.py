@@ -4,7 +4,7 @@ Every reader gets the list from memory, so reading, offers and replies never wai
 The object is read once at startup, then every `CONFIG_CACHE_TTL` by `refresh`. Changes go
 through one writer at a time, on top of the version last read and validated, with one retry after
 a conflict (FLOW-11). The bot never writes over an object it found invalid (never clobber): until
-someone fixes it by hand, `editable` is false and the last valid list keeps serving.
+someone fixes it by hand, `state().health` is `invalid` and the last valid list keeps serving.
 
 Storage calls run off the event loop. Nothing here logs a user ID, the object's text or the
 storage's answer: events carry fixed categories and counts only.
@@ -19,6 +19,8 @@ from slack_translator.domain.errors import FailureDetail
 from slack_translator.domain.language_settings import (
     ChangeRequest,
     LanguageList,
+    SettingsOrigin,
+    SettingsState,
     seeded_list,
     with_catalog_names,
 )
@@ -57,9 +59,8 @@ class SettingsOff:
     def current(self) -> LanguageList:
         return self._list
 
-    @property
-    def editable(self) -> bool:
-        return False
+    def state(self) -> SettingsState:
+        return SettingsState(origin="seed", health="off")
 
     async def change(
         self, request: ChangeRequest, *, by: str, correlation_id: str | None = None
@@ -71,6 +72,7 @@ class SettingsOff:
             role=request.role,
             outcome="not_editable",
             attempts=1,
+            health="off",
         )
         return "not_editable"
 
@@ -109,9 +111,11 @@ class StoredLanguageSettings:
     def current(self) -> LanguageList:
         return self._list
 
-    @property
-    def editable(self) -> bool:
-        return not self._invalid
+    def state(self) -> SettingsState:
+        origin: SettingsOrigin = "stored" if self._version is not None else "seed"
+        if self._invalid:
+            return SettingsState(origin, "invalid")
+        return SettingsState(origin, "unreachable" if self._outage else "ok")
 
     @property
     def stored(self) -> bool:
@@ -130,6 +134,7 @@ class StoredLanguageSettings:
             role=request.role,
             outcome=outcome,
             attempts=attempts,
+            health=self.state().health if outcome == "not_editable" else None,
         )
         return outcome
 
@@ -270,6 +275,7 @@ class StoredLanguageSettings:
                 )
             return "failed"
         self._list, self._version = checked, version
+        self._outage = False
         return "ok"
 
     def _loaded(self, source: SettingsSource, *, seeded: bool) -> None:

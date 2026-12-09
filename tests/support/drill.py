@@ -994,7 +994,8 @@ async def drill_s(factory: TranslatorFactory) -> list[Row]:
             await settings.refresh()  # type: ignore[attr-defined]
             invalid = w.named("settings.invalid")
             row.expect("settings.invalid once for one version", len(invalid) == 1, invalid)
-            row.expect("changes are paused", settings.editable is False)
+            health = settings.state().health
+            row.expect("changes are paused", health == "invalid", health)
             w = await s.shortcut(FRENCH)
             row.expect(
                 "French is still named",

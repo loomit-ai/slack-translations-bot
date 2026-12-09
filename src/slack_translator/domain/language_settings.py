@@ -19,6 +19,8 @@ from slack_translator.domain.languages import (
 
 ChangeAction = Literal["seed", "add", "to_team", "to_customer", "remove"]
 RequestAction = Literal["add", "to_team", "to_customer", "remove"]
+SettingsOrigin = Literal["stored", "seed"]
+SettingsHealth = Literal["ok", "unreachable", "invalid", "off"]
 RefusalCode = Literal["unknown_language", "reading_language", "limit_reached", "not_listed"]
 # Why a stored list breaks an invariant; the `settings.invalid` reasons of 21.12.
 ListProblem = Literal["unknown_code", "duplicate_code", "count", "read_language"]
@@ -48,6 +50,24 @@ class LanguageList:
     @property
     def customer_count(self) -> int:
         return sum(1 for lang in self.languages if lang.role == "customer")
+
+
+@dataclass(frozen=True, slots=True)
+class SettingsState:
+    """21.18 (D-4) · Where the list in memory came from and how storage is doing.
+
+    `origin` is `stored` when `current()` is a version read from or written to storage, else
+    `seed`. `health`: `ok` after a successful read or write; `unreachable` after a failed read, or
+    when the object was absent and the seed could not be written; `invalid` while the stored
+    object fails validation; `off` without SETTINGS_URI."""
+
+    origin: SettingsOrigin
+    health: SettingsHealth
+
+    @property
+    def editable(self) -> bool:
+        """A save is tried only when ok or unreachable; invalid and off refuse with no call."""
+        return self.health in ("ok", "unreachable")
 
 
 @dataclass(frozen=True, slots=True)

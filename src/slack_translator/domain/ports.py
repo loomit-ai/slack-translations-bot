@@ -16,6 +16,8 @@ from slack_translator.domain.language_settings import (
     ListProblem,
     RefusalCode,
     RequestAction,
+    SettingsHealth,
+    SettingsState,
 )
 from slack_translator.domain.languages import LanguageCandidate, LanguageCode, Role
 from slack_translator.domain.messages import (
@@ -408,8 +410,10 @@ class Telemetry(Protocol):
         role: Role | None,
         outcome: ChangeOutcome | Literal["not_admin"],
         attempts: int,
+        health: SettingsHealth | None = None,
     ) -> None:
-        """`settings.changed` and MET-17: exactly one per change call (21.7). Never a user ID."""
+        """`settings.changed` and MET-17: exactly one per change call (21.7). Never a user ID.
+        `health` is passed with `not_editable` and logged only with LOG_ERROR_DETAIL on (21.18)."""
         ...
 
     def reply_previewed(
@@ -475,9 +479,8 @@ class LanguageSettings(Protocol):
         """Memory only. Never waits, never raises."""
         ...
 
-    @property
-    def editable(self) -> bool:
-        """False when there is no SETTINGS_URI, or while the stored object is invalid."""
+    def state(self) -> SettingsState:
+        """Memory only (21.18, D-4): the list's origin and the storage's health."""
         ...
 
     async def change(

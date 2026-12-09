@@ -22,7 +22,7 @@ from tests.support.payloads import CHANNEL, MEMBER, TS, offer_payload, shortcut_
 from slack_translator.delivery.app import Application, Overrides, create_app
 from slack_translator.delivery.settings import Settings
 from slack_translator.domain.detection import Detection
-from slack_translator.domain.language_settings import ChangeRequest
+from slack_translator.domain.language_settings import ChangeRequest, SettingsState
 from slack_translator.domain.languages import LanguageCode
 from slack_translator.infrastructure.language_settings_store import (
     SettingsOff,
@@ -202,7 +202,8 @@ async def test_an_invalid_file_serves_the_seed_and_is_never_overwritten(tmp_path
     bot = await start({"SETTINGS_URI": f"file://{path}", "LANGUAGE_SEED": "en:team,vi:customer"})
     try:
         settings = bot.app.language_settings
-        assert settings is not None and not settings.editable
+        assert settings is not None
+        assert settings.state() == SettingsState(origin="seed", health="invalid")
         assert [lang.code for lang in settings.current().languages] == ["en", "vi"]
         assert (
             await settings.change(ChangeRequest("add", LanguageCode("ko"), "customer"), by=ADMIN)

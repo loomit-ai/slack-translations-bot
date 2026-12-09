@@ -36,6 +36,7 @@ from slack_translator.domain.ports import (
     DropReason,
     Entry,
     RefusalReason,
+    SettingsHealth,
     SettingsInvalidReason,
     SettingsReadOutcome,
     SettingsSource,
@@ -58,12 +59,14 @@ ALLOWED_LOG_FIELDS: Final = frozenset(
         "author_kind", "logger", "channel_count", "step", "provider_error", "token_reason",
         "edited", "verification", "missing_settings", "component", "backend", "object_exists",
         "source", "seeded", "language_count", "customer_count", "action", "role", "attempts",
-        "invalid_reason",
+        "invalid_reason", "health",
     }
 )  # fmt: skip
 
 # B-01 · fields only LOG_ERROR_DETAIL adds, on failure lines only.
-DETAIL_ONLY_FIELDS: Final = frozenset({"component", "backend", "object_exists", "invalid_reason"})
+DETAIL_ONLY_FIELDS: Final = frozenset(
+    {"component", "backend", "object_exists", "invalid_reason", "health"}
+)
 _COMPONENTS: Final = frozenset({"token_store", "translator", "classifier", "slack", "settings"})
 # CR-15: the part a model call belongs to, by its operation.
 _MODEL_COMPONENT: Final = {"detect": "classifier", "translate": "translator"}
@@ -96,6 +99,7 @@ _SETTINGS_CHANGE_OUTCOMES: Final = frozenset(
     }
 )  # fmt: skip
 _ROLES: Final = frozenset({"team", "customer"})
+_HEALTH: Final = frozenset({"ok", "unreachable", "invalid", "off"})
 
 # LOG-03
 THIRD_PARTY_LOGGERS: Final = ("slack_bolt", "slack_sdk", "aiohttp", "httpx", "httpcore")
@@ -467,6 +471,7 @@ class LogTelemetry:
         role: Role | None,
         outcome: ChangeOutcome | Literal["not_admin"],
         attempts: int,
+        health: SettingsHealth | None = None,
     ) -> None:
         action_ = action if action in _SETTINGS_ACTIONS else "other"
         outcome_ = outcome if outcome in _SETTINGS_CHANGE_OUTCOMES else "other"
@@ -480,6 +485,9 @@ class LogTelemetry:
             role=role if role in _ROLES else None,
             outcome=outcome_,
             attempts=attempts if attempts in (0, 1, 2) else None,
+            **self._detail_fields(
+                health=health if outcome_ == "not_editable" and health in _HEALTH else None
+            ),
         )
 
     def channel_changed(
