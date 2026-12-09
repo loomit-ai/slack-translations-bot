@@ -1,5 +1,7 @@
 """B-01 · the entry point says which setting is wrong and how to fix it, never its value."""
 
+from pathlib import Path
+
 import pytest
 
 from slack_translator.delivery import main as entry
@@ -79,3 +81,20 @@ def test_a_settings_file_inside_the_repository_is_refused_by_name(
     err = capsys.readouterr().err
     assert err.startswith("config_invalid: SETTINGS_URI\n  SETTINGS_URI: the file must be")
     assert str(inside) not in err
+
+
+def test_f05_2_an_unreadable_folder_above_the_settings_file_is_a_named_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    locked = tmp_path / "locked"
+    (locked / "inner").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        run_main(monkeypatch, SETTINGS_URI=f"file://{locked}/inner/settings.json")
+    finally:
+        locked.chmod(0o700)
+
+    err = capsys.readouterr().err
+    assert err == (
+        "config_invalid: SETTINGS_URI\n  SETTINGS_URI: a folder on the file's path cannot be read\n"
+    )

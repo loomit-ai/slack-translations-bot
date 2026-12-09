@@ -9,6 +9,7 @@ logs, and no error carries the object, its path or the storage's answer.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import os
 import subprocess
@@ -72,6 +73,12 @@ class LocalFileStorage:
     A hash of the content stands in for the version, so the conflict path is the one S3 runs. The
     file is not encrypted: it is for development, and the path must not be tracked by git.
     `prefix` names the temporary files, so two objects in one folder are told apart.
+
+    The version check and the replace hold an exclusive `flock` on the file's folder, so the
+    conditional write holds across processes too (F05-1, 21.5): two bots on one file cannot both
+    save on top of the same version. Locking the folder rather than a lock file beside the object
+    leaves nothing new in it for git to see. The thread lock keeps one process's writers in line
+    before they reach the OS lock.
     """
 
     @property
@@ -105,26 +112,41 @@ class LocalFileStorage:
 
     def write(self, data: bytes, expected_version: str | None) -> str:
         with self._lock:
-            current = self.read()
-            if (current.version if current is not None else None) != expected_version:
-                raise VersionConflict
             try:
                 self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                handle, temporary = tempfile.mkstemp(dir=self._path.parent, prefix=self._prefix)
+                folder = os.open(self._path.parent, os.O_RDONLY)
             except OSError as error:
                 raise StorageFailure(exception_type=type(error).__name__) from None
             try:
-                with os.fdopen(handle, "wb") as out:
-                    os.fchmod(out.fileno(), 0o600)
-                    out.write(data)
-                    out.flush()
-                    os.fsync(out.fileno())
-                os.replace(temporary, self._path)
-            except OSError as error:
-                with contextlib.suppress(OSError):
-                    os.unlink(temporary)
-                raise StorageFailure(exception_type=type(error).__name__) from None
-            return _hash(data)
+                try:
+                    fcntl.flock(folder, fcntl.LOCK_EX)
+                except OSError as error:
+                    raise StorageFailure(exception_type=type(error).__name__) from None
+                return self._replace_if_current(data, expected_version)
+            finally:
+                os.close(folder)  # closing releases the lock
+
+    def _replace_if_current(self, data: bytes, expected_version: str | None) -> str:
+        """Under both locks: the version check, then the replace."""
+        current = self.read()
+        if (current.version if current is not None else None) != expected_version:
+            raise VersionConflict
+        try:
+            handle, temporary = tempfile.mkstemp(dir=self._path.parent, prefix=self._prefix)
+        except OSError as error:
+            raise StorageFailure(exception_type=type(error).__name__) from None
+        try:
+            with os.fdopen(handle, "wb") as out:
+                os.fchmod(out.fileno(), 0o600)
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temporary, self._path)
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise StorageFailure(exception_type=type(error).__name__) from None
+        return _hash(data)
 
 
 def _hash(data: bytes) -> str:
@@ -132,9 +154,16 @@ def _hash(data: bytes) -> str:
 
 
 def _refuse_tracked_location(path: Path) -> None:
-    """The path must be outside a git repository, or ignored by it."""
+    """The path must be outside a git repository, or ignored by it. A folder on the way that
+    cannot be read is a placement error too, named without the path (F05-2, B-01)."""
     for parent in path.parents:
-        if (parent / ".git").exists():
+        try:
+            in_repository = (parent / ".git").exists()
+        except OSError:
+            in_repository = None
+        if in_repository is None:
+            raise StorageConfigError("a folder on the file's path cannot be read")
+        if in_repository:
             try:
                 ignored = subprocess.run(
                     ["git", "-C", str(parent), "check-ignore", "-q", str(path)],

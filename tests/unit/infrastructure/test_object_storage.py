@@ -3,6 +3,7 @@
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,52 @@ class TestLocalFile:
 
     def test_a_path_outside_git_is_accepted(self, tmp_path: Path) -> None:
         LocalFileStorage(tmp_path / "nested" / "tokens.json")
+
+
+# F05-1 · Each process adds 1 to a counter with conditional writes and retries on a conflict. A
+# write that passes the version check in two processes at once loses an increment.
+_COUNTER = """
+import sys
+from pathlib import Path
+from slack_translator.infrastructure.object_storage import LocalFileStorage, VersionConflict
+
+storage = LocalFileStorage(Path(sys.argv[1]))
+saved = 0
+while saved < int(sys.argv[2]):
+    current = storage.read()
+    value = int(current.data) if current is not None else 0
+    try:
+        storage.write(str(value + 1).encode(), current.version if current is not None else None)
+    except VersionConflict:
+        continue
+    saved += 1
+"""
+
+
+class TestLocalFileAcrossProcesses:
+    def test_f05_1_two_processes_never_both_save_on_one_version(self, tmp_path: Path) -> None:
+        path, rounds, writers = tmp_path / "counter.json", 150, 4
+        processes = [
+            subprocess.Popen([sys.executable, "-c", _COUNTER, str(path), str(rounds)])
+            for _ in range(writers)
+        ]
+        assert [p.wait(timeout=120) for p in processes] == [0] * writers
+
+        assert int(path.read_bytes()) == rounds * writers, "an increment was lost"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["counter.json"]
+
+    def test_f05_2_an_unreadable_folder_above_is_a_clean_config_error(self, tmp_path: Path) -> None:
+        locked = tmp_path / "locked"
+        (locked / "inner").mkdir(parents=True)
+        locked.chmod(0)
+        try:
+            with pytest.raises(StorageConfigError) as raised:
+                LocalFileStorage(locked / "inner" / "settings.json")
+        finally:
+            locked.chmod(0o700)
+        assert str(raised.value) == "a folder on the file's path cannot be read"
+        assert str(tmp_path) not in str(raised.value)
+        assert raised.value.__cause__ is None and raised.value.__context__ is None
 
 
 BUCKET, KEY, KMS = "x3m-tokens", "slack/tokens.json", "arn:aws:kms:eu-west-1:1:key/abc"
