@@ -144,7 +144,8 @@ Last change: <user>, <date>
    - **Role:** radio buttons, Customer language by default.
 
    On submit, reject a language already in the list, or one beyond the limit, with `response_action: "errors"`. Otherwise save it, add an entry to the file's history, and publish the Home tab again.
-3. **Change or remove.** Each row except the reading language has an overflow menu with **Make team language** or **Make customer language**, and **Remove**. Remove opens a small **Remove language** dialog that names the language, and removes it only when the admin confirms there; closing the dialog changes nothing. Decided by the Project lead on Dec 9, 2026: Slack's confirm on an overflow menu applies to every option and cannot name the language. Each change is saved, added to the history and published like an addition.
+   - **Result of the save:** saved, unchanged, couldn't save, changes paused or not set up. It is shown as a one-time notice on the republished Home tab, not in the dialog, because a save can take longer than the 3 seconds Slack gives a dialog to answer. Decided by the Project lead on Dec 9, 2026.
+3. **Change or remove.** Each row except the reading language has an overflow menu with **Make team language** or **Make customer language**, and **Remove**. Remove opens a small **Remove language** dialog that names the language, and removes it only when the admin confirms there; closing the dialog changes nothing. Decided by the Project lead on Dec 9, 2026: Slack's confirm on an overflow menu applies to every option and cannot name the language. Each change is saved, added to the history and published like an addition, with its result shown as the same one-time notice.
 
 **Rules:**
 
