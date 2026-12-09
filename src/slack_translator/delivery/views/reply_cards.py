@@ -132,13 +132,20 @@ class SlackDraftPresenter:
         rejection: Rejection | None = None,
         permission_unchecked: bool = False,
     ) -> PrivateMessage:
+        """UI-24 compact layout (0.5 · US-14), V1 to V10 of the Design spec.
+
+        Blocks: notices, one context line (where it posts, under whose name, edited), the
+        translation as the only full-size text, the original, the verification area, then the
+        actions. The card has no heading (Slack shows "Only visible to you"); the fallback keeps
+        it and the "Message to send:" label, because plain text has no size to mark the payload.
+        """
         card = _Card()
         if draft.state == "failed":
             sentences = ["We couldn’t translate your reply."]
             if draft.failure == "too_long":
                 sentences.append("The translation is too long. Shorten your original reply.")
             card.line(" ".join(sentences), plain=True)
-            card.text("preview_original", "Your original", draft.source_text)
+            card.small_or_text("preview_original", "Your original", draft.source_text)
             card.actions(
                 draft,
                 [
@@ -151,36 +158,34 @@ class SlackDraftPresenter:
 
         unknown = draft.state == "unknown"
         if unknown:
-            card.line("*It may have been sent, check the thread.*", fallback=_UNKNOWN)
+            card.line(f"*{_UNKNOWN}*", fallback=_UNKNOWN)
             if draft.entry == "command":
                 card.line(f"Check the latest messages in <#{draft.channel}>.")
         else:
-            heading = "Review your message" if draft.entry == "command" else "Review your reply"
-            card.line(f"*{heading}*", fallback=heading)
+            card.fallback_only(
+                "Review your message" if draft.entry == "command" else "Review your reply"
+            )
+        if not self._posting:
+            card.line(POSTING_OFF, plain=True, block_id="preview_posting_off")
         if stale_note:
             card.line(STALE_NOTE, plain=True)
         if rejection is not None:
             card.line(_rejection_text(rejection), plain=True)
         if permission_unchecked:
             card.line(_permission_unchecked(draft), plain=True)
-        if not self._posting:
-            card.line(POSTING_OFF, plain=True, block_id="preview_posting_off")
-        self._destination(card, draft, thread_link)
-        if self._posting:
-            card.line(f"Posting as <@{draft.owner_id}>", block_id="preview_sender")
-        card.text("preview_original", "Your original", draft.source_text)
-        label = f"Message to send · {target_name(draft.target, self._languages)}"
-        if draft.edited:
-            label = f"{label} · Edited by you"
-        card.text("preview_outbound", label, outbound_text(draft))
+        # Send again (UI-31) posts as the member too; only posting off offers nothing to post.
+        self._destination(card, draft, thread_link, posts=self._posting or unknown)
+        card.outbound(outbound_text(draft))
+        card.small_or_text("preview_original", "Your original", draft.source_text)
 
         if unknown:
             card.actions(draft, [(SEND_AGAIN, "Send again", False), (CANCEL, "Cancel", False)])
             return card.message()
-        self._verification(card, draft)
         editable = len(outbound_text(draft)) <= MAX_INPUT_CHARS
         if not editable:
+            # Before the verification area, so that its warning stays last before the actions.
             card.line(TOO_LONG_TO_EDIT, plain=True)
+        self._verification(card, draft)
         buttons = [(SEND, "Send", True)] if self._posting else []
         if self._verify_button:
             buttons.append((VERIFY, "Verify translation", False))
@@ -191,17 +196,17 @@ class SlackDraftPresenter:
         return card.message()
 
     def _verification(self, card: "_Card", draft: Draft) -> None:
-        """Decision 6: the result area of UI-24. Nothing when never asked for."""
+        """Decision 6: the result area of UI-24 (block 4). Nothing when never asked for."""
         verification = draft.verification
-        if verification is None:
+        if verification is None or not self._verify_button:
             return
         if verification.status == "running":
-            card.line(STATUS_TEXT["checking"], plain=True, block_id="preview_back_translation")
+            card.small(STATUS_TEXT["checking"], "preview_back_translation", plain=True)
         elif verification.status == "fresh" and verification.text is not None:
             language = target_name(
                 str(draft.source_language or self._read_language), self._languages
             )
-            card.text(
+            card.small_or_text(
                 "preview_back_translation", f"Back-translation · {language}", verification.text
             )
         elif verification.status == "failed":
@@ -209,17 +214,24 @@ class SlackDraftPresenter:
         elif verification.status == "stale":
             card.line(VERIFY_STALE, plain=True, block_id="preview_back_translation")
 
-    def _destination(self, card: "_Card", draft: Draft, thread_link: str | None) -> None:
-        channel = f"<#{draft.channel}>"
+    def _destination(
+        self, card: "_Card", draft: Draft, thread_link: str | None, *, posts: bool
+    ) -> None:
+        """Block 1: language, destination, best-effort link, sender and edited state."""
+        language = target_name(draft.target, self._languages)
         if draft.entry == "command":
-            line = f"New message in {channel}"
+            parts = [f"New {language} message", f"<#{draft.channel}>"]
             link_label = "View channel"
         else:
-            line = f"Reply in thread in {channel}"
+            parts = [f"{language} reply in thread", f"<#{draft.channel}>"]
             link_label = "View thread"
         if thread_link is not None:
-            line = f"{line} · <{thread_link}|{link_label}>"
-        card.line(line, block_id="preview_destination")
+            parts.append(f"<{thread_link}|{link_label}>")
+        if posts:
+            parts.append(POSTS_AS_YOU)
+        if draft.edited:
+            parts.append("Edited by you")
+        card.small(SEPARATOR.join(parts), "preview_destination")
 
     # --- UI-27, UI-29, UI-30, UI-33 and notices -----------------------------------------------
 
@@ -464,11 +476,20 @@ DRAFT_GONE: Final = (
     "before starting a new draft."
 )
 TOO_LONG_TO_EDIT: Final = "To change this translation, shorten your original reply."
-# B-01, Designer's wording: in the private preview and its screen-reader fallback.
+# B-01, Designer's 0.5 wording: the "Message to send" label it pointed to is gone from the card.
 POSTING_OFF: Final = (
-    "Sending from this preview is turned off. To post your message, copy the translation under "
-    "“Message to send” and send it in the conversation shown below."
+    "Sending from this preview is turned off. To post your message, copy the translation below "
+    "and send it yourself in the conversation shown."
 )
+# Who posts, on the UI-24 context line. One constant, in case Federico prefers the member's name.
+POSTS_AS_YOU: Final = "posts as you"
+SEPARATOR: Final = " · "
+# UI-24 compact layout: an original or back-translation with no line break and at most this many
+# characters (after trimming) is a small context line; a longer one keeps its labelled block.
+# About two lines of context text in a desktop thread pane; tune after the UX-R05 live check.
+SHORT_TEXT_CHARS: Final = 150
+# Slack's limit for one text object, in a context element as in a section.
+TEXT_OBJECT_LIMIT: Final = 3000
 PERMISSION_UNCHECKED: Final = (
     "We couldn’t check your permission to post. Wait a moment, then choose Send on your preview."
 )
@@ -510,7 +531,38 @@ class _Card:
         self._blocks.append(block)
         self._fallback.append(fallback if fallback is not None else text)
 
-    def text(self, block_id: str, label: str, body: str) -> None:
+    def fallback_only(self, text: str) -> None:
+        """A line only the fallback carries: the heading the card no longer shows (UI-36)."""
+        self._fallback.append(text)
+
+    def small(self, text: str, block_id: str, *, plain: bool = False) -> None:
+        """A context line in small text. Over Slack's text limit it falls back to an ordinary
+        section, so nothing is ever cut."""
+        if len(text) > TEXT_OBJECT_LIMIT:
+            self.line(text, plain=plain, block_id=block_id)
+            return
+        element: dict[str, Any] = {"type": "plain_text" if plain else "mrkdwn", "text": text}
+        self._blocks.append({"type": "context", "block_id": block_id, "elements": [element]})
+        self._fallback.append(text)
+
+    def small_or_text(self, block_id: str, label: str, body: str) -> None:
+        """A member's text or a back-translation: `{label}: {text}` in one small `verbatim`
+        context line when short, else a labelled block of `verbatim` sections."""
+        trimmed = body.strip()
+        if "\n" in trimmed or len(trimmed) > SHORT_TEXT_CHARS:
+            self._labelled(block_id, label, body)
+            return
+        line = f"{label}: {trimmed}"
+        self._blocks.append(
+            {
+                "type": "context",
+                "block_id": block_id,
+                "elements": [{"type": "mrkdwn", "text": line, "verbatim": True}],
+            }
+        )
+        self._fallback.append(line)
+
+    def _labelled(self, block_id: str, label: str, body: str) -> None:
         self._blocks.append(
             {
                 "type": "section",
@@ -518,12 +570,17 @@ class _Card:
                 "text": {"type": "mrkdwn", "text": f"*{label}*"},
             }
         )
-        for chunk in split_sections(body):
-            if chunk.strip():
-                self._blocks.append(
-                    {"type": "section", "text": {"type": "mrkdwn", "text": chunk, "verbatim": True}}
-                )
-        self._fallback.append(f"{label}\n{body}")
+        self._blocks.extend(_verbatim_sections(body))
+        self._fallback.append(f"{label}:\n{body}")
+
+    def outbound(self, body: str) -> None:
+        """Block 2: only the text that will be posted (decision 7), with no label. The first
+        section carries `preview_outbound`; a long text continues in further sections."""
+        sections = _verbatim_sections(body)
+        if sections:
+            sections[0] = {"block_id": "preview_outbound", **sections[0]}
+        self._blocks.extend(sections)
+        self._fallback.append(f"Message to send:\n{body}")
 
     def actions(self, draft: Draft, buttons: list[tuple[str, str, bool]]) -> None:
         self.raw_actions(
@@ -566,6 +623,14 @@ def _button(action_id: str, label: str, draft: Draft, *, primary: bool) -> dict[
             "deny": {"type": "plain_text", "text": "Go back"},
         }
     return button
+
+
+def _verbatim_sections(body: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": chunk, "verbatim": True}}
+        for chunk in split_sections(body)
+        if chunk.strip()
+    ]
 
 
 def _option(value: str, name: str) -> dict[str, Any]:

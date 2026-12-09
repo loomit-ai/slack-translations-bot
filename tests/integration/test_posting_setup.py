@@ -37,8 +37,8 @@ OAUTH = {
 }
 DETAIL_FIELDS = ("component", "backend", "object_exists")
 POSTING_OFF_TEXT = (
-    "Sending from this preview is turned off. To post your message, copy the translation under "
-    "“Message to send” and send it in the conversation shown below."
+    "Sending from this preview is turned off. To post your message, copy the translation below "
+    "and send it yourself in the conversation shown."
 )
 
 
@@ -102,7 +102,7 @@ async def test_without_a_token_store_the_preview_has_no_send_and_says_posting_is
     assert "draft_send" not in action_ids(shown)
     assert POSTING_OFF_TEXT in shown["text"]
     assert any(b.get("text", {}).get("text") == POSTING_OFF_TEXT for b in shown.get("blocks", []))
-    assert f"Message to send · Korean\n{KOREAN}" in shown["text"]
+    assert f"Message to send:\n{KOREAN}" in shown["text"]
 
 
 async def test_a_send_click_without_a_token_store_is_posting_disabled_not_store_error(

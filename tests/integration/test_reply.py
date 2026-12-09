@@ -131,7 +131,7 @@ async def test_a_reply_in_a_thread_is_previewed_privately_then_posted_once_as_th
 
     (shown,) = r.ephemerals()
     assert (shown["user"], shown["thread_ts"]) == (MEMBER, THREAD_ROOT)
-    assert f"Message to send · Korean\n{KOREAN}" in shown["text"]
+    assert f"Message to send:\n{KOREAN}" in shown["text"]
     assert r.slack.member_posts() == []
 
     await r.deliver_and_settle(draft_click(r, "draft_send", draft))

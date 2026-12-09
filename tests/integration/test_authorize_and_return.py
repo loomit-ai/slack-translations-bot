@@ -221,7 +221,7 @@ async def test_a_member_without_a_token_authorizes_and_is_returned_to_the_same_p
     after = rig.slack.calls[before:]
     preview = [c.payload for c in after if c.method == "chat.postEphemeral"][-1]
     assert preview["thread_ts"] == THREAD_ROOT and preview["user"] == MEMBER
-    assert f"Message to send · Korean\n{KOREAN}" in preview["text"]
+    assert f"Message to send:\n{KOREAN}" in preview["text"]
     removed = [c.payload for c in after if c.method == "response_url"]
     assert {"delete_original": True} in removed, "the Authorize notice is removed after the preview"
     order = [c.method for c in after if c.kind == "private_write"]

@@ -17,7 +17,7 @@ import json
 import secrets
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -237,12 +237,12 @@ class Window:
         return [str(post.get("text")) for post in self.posts]
 
     def shown(self) -> str:
-        """The section text of every private post, as the member reads it."""
+        """The section and context text of every private post, as the member reads it."""
         return "\n".join(
-            block["text"]["text"]
+            text
             for post in self.posts
             for block in post.get("blocks", [])
-            if block.get("type") == "section"
+            for text in _block_texts(block)
         )
 
     def row(self, id: str, title: str) -> Row:
@@ -936,6 +936,15 @@ def main() -> None:
     passed = sum(1 for row in rows if row.passed)
     print(f"\n{passed} of {len(rows)} rows passed in {time.monotonic() - started:.0f} s")
     raise SystemExit(0 if passed == len(rows) else 1)
+
+
+def _block_texts(block: Mapping[str, Any]) -> list[str]:
+    """UI-24's compact card puts small text in context blocks next to its sections."""
+    if block.get("type") == "section":
+        return [block["text"]["text"]]
+    if block.get("type") == "context":
+        return [e["text"] for e in block.get("elements", []) if "text" in e]
+    return []
 
 
 if __name__ == "__main__":

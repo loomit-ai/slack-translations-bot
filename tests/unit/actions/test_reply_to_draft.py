@@ -337,7 +337,8 @@ async def test_the_first_preview_is_private_in_the_thread_and_shows_exactly_what
     assert current.state == "ready" and current.source_language == "en"
     (shown,) = r.responder.shown
     assert (shown.route, shown.thread_ts) == ("ephemeral", ROOT)
-    assert "Message to send · Korean\n파란 상자는 화요일에 도착합니다." in shown.text
+    assert "Korean reply in thread · <#C0123ABCDE>" in shown.text
+    assert "Message to send:\n파란 상자는 화요일에 도착합니다." in shown.text
     assert "Send · Verify translation · Edit translation · Edit original · Cancel" in shown.text
     assert r.translator.calls[0].target_language == "ko"
     assert r.translator.calls[0].source_language_hint == "en"
@@ -469,7 +470,7 @@ async def test_edit_original_reopens_the_dialog_and_a_new_version_is_previewed()
     current = r.store.get(DRAFT_ID)
     assert isinstance(current, Draft)
     assert (current.version, current.target, current.source_text) == (2, "ru", "New words")
-    assert "Message to send · Russian" in last_card(r).text
+    assert "Russian reply in thread" in last_card(r).text
 
 
 async def test_an_edit_of_an_older_version_is_an_inline_error() -> None:
@@ -772,7 +773,7 @@ async def test_verify_makes_one_call_into_the_members_language_and_send_still_wo
     )
     assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
     shown = r.responder.shown[0].text
-    assert "Back-translation · English\nThe blue box arrives on Tuesday." in shown
+    assert "Back-translation · English: The blue box arrives on Tuesday." in shown
     assert "Send · Verify translation" in shown
     assert r.telemetry.named("reply_verified")[0].fields["outcome"] == "shown"
 
@@ -975,7 +976,7 @@ async def test_a_saved_edit_is_sent_exactly_as_typed_with_no_model_call() -> Non
 
     assert len(r.translator.calls) == calls and r.verifier.calls == []
     card = last_card(r)
-    assert "Message to send · Korean · Edited by you\n파란 상자는 수요일에 와요." in card.text
+    assert "posts as you · Edited by you\nMessage to send:\n파란 상자는 수요일에 와요." in card.text
     assert r.responder.routes() == [("ephemeral", None), ("url", "delete")]
 
     await r.action.click(click("send", version=2))
@@ -1163,7 +1164,7 @@ async def test_the_command_previews_a_new_top_level_message_through_its_address(
     )
     (shown,) = r.responder.shown
     assert (shown.route, shown.mode, shown.thread_ts) == ("url", "new", None)
-    assert shown.text.startswith("Review your message\nNew message in <#C0123ABCDE>")
+    assert shown.text.startswith("Review your message\nNew Korean message · <#C0123ABCDE>")
     assert "Send · Verify translation · Edit translation · Edit original · Cancel" in shown.text
     assert r.poster.posts == []
 
