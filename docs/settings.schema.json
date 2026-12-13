@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "StoredChange": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "pattern": "^[UW][A-Z0-9]{2,}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "By"
+        },
+        "action": {
+          "enum": [
+            "seed",
+            "add",
+            "to_team",
+            "to_customer",
+            "remove"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z]{2,3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Code"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "enum": [
+                "team",
+                "customer"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Role"
+        }
+      },
+      "required": [
+        "at",
+        "by",
+        "action",
+        "code",
+        "role"
+      ],
+      "title": "StoredChange",
+      "type": "object"
+    },
+    "StoredLanguage": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "af",
+            "ar",
+            "az",
+            "be",
+            "bg",
+            "bn",
+            "bs",
+            "ca",
+            "cs",
+            "cy",
+            "da",
+            "de",
+            "el",
+            "en",
+            "eo",
+            "es",
+            "et",
+            "eu",
+            "fa",
+            "fi",
+            "fr",
+            "ga",
+            "gu",
+            "he",
+            "hi",
+            "hr",
+            "hu",
+            "hy",
+            "id",
+            "is",
+            "it",
+            "ja",
+            "ka",
+            "kk",
+            "ko",
+            "la",
+            "lg",
+            "lt",
+            "lv",
+            "mi",
+            "mk",
+            "mn",
+            "mr",
+            "ms",
+            "nb",
+            "nl",
+            "nn",
+            "pa",
+            "pl",
+            "pt",
+            "ro",
+            "ru",
+            "sk",
+            "sl",
+            "sn",
+            "so",
+            "sq",
+            "sr",
+            "st",
+            "sv",
+            "sw",
+            "ta",
+            "te",
+            "th",
+            "tl",
+            "tn",
+            "tr",
+            "ts",
+            "uk",
+            "ur",
+            "vi",
+            "xh",
+            "yo",
+            "zh",
+            "zu"
+          ],
+          "pattern": "^[a-z]{2,3}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "team",
+            "customer"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "role"
+      ],
+      "title": "StoredLanguage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The language settings object (flow specification, Language configuration).",
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "languages": {
+      "items": {
+        "$ref": "#/$defs/StoredLanguage"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Languages",
+      "type": "array"
+    },
+    "updatedBy": {
+      "anyOf": [
+        {
+          "pattern": "^[UW][A-Z0-9]{2,}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Updatedby"
+    },
+    "updatedAt": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Updatedat"
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/StoredChange"
+      },
+      "title": "History",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "languages",
+    "updatedBy",
+    "updatedAt",
+    "history"
+  ],
+  "title": "loomit Translator language settings",
+  "type": "object"
+}
